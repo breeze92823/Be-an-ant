@@ -1,13 +1,12 @@
-# Bowling Roll
+# Be an Ant
 
 ## Repos
-- Frontend (this repo): `C:\ThreeJS\Bowling-roll\Bowling-roll`
-- Backend: `C:\ThreeJS\Bowling-roll\Bowling-roll-backend` (Colyseus + MongoDB game server, see its CLAUDE.md). "Backend" always means this folder; "frontend" means this repo. **The frontend no longer talks to it**: `net.js` was removed with the old game, so saving and multiplayer have to be rebuilt.
+- Frontend (this repo): `C:\ThreeJS\Be-an-ant\Be-an-ant`
+- Backend: `C:\ThreeJS\Be-an-ant\Be-an-ant-backend` (Colyseus + MongoDB game server, see its CLAUDE.md). "Backend" always means this folder; "frontend" means this repo. **The frontend no longer talks to it**: `net.js` was removed with the old game, so saving and multiplayer have to be rebuilt.
 - Reference game for Bloxity patterns: `C:\ThreeJS\Clean-leaves-for-loot\Clean-leaves-for-loot` (the avatar/ and bloxity.js code here was ported from it).
-- Gameplay reference for the new game: `C:\ThreeJS\Stone-Skipping` (Bowling Roll is the same game with a bowling ball and pins). The world spec is `BOWLING_WORLD.md`, the screenshots are indexed in `Reference-Screenshots/README.md`, and `BUILD_PROMPT.md` is the build plan.
 
 ## Current state: empty base
-This repo was a boat-racing game. All of it has been removed because Bowling Roll is a new theme. What is left is the base to build on: **the player, the ground, material/texture helpers, physics and the sky**, drawn by a small `main.js`. There is no HUD, no windows, no audio, no networking, no saves and no game rules yet. The old code is not in the tree; it is in git `HEAD` (`git show HEAD:src/<file>`) apart from uncommitted edits made before the cleanup, so check there before rewriting something generic (windows shell, HUD, net, audio, eggs, pets).
+This repo was a boat-racing game. All of it has been removed because Be an Ant is a new theme. What is left is the base to build on: **the player, the ground, material/texture helpers, physics and the sky**, drawn by a small `main.js`. There is no HUD, no windows, no audio, no networking, no saves and no game rules yet.
 
 Three.js (vanilla, no React) + Vite + Rapier (`@dimforge/rapier3d-compat`, wasm inlined; `main.js` awaits its init at top level, hence `build.target: 'es2022'`). Everything is procedural (canvas textures); the only imported model is the Bloxity base rig `public/avatars/player.glb`. Font: Fredoka (loaded in `index.html`).
 
