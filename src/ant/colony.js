@@ -1,0 +1,267 @@
+// One player's colony, for drawing: where the followers walk (on the player's own trail, in rows), where
+// each carried load floats, who stands under it, and ants rushing to something being lifted. Cheap steering,
+// no physics; positions live in typed arrays that swarm.js copies into instance buffers.
+const STEP = 0.35 // m between trail points
+const TRAIL = 400
+export const MAX_ANTS = 100
+const TAU = Math.PI * 2
+const HEAD_TOP = 2.2
+const ANT_TOP = 1.3
+export const OVERHEAD = 1.35 // food up to this radius rides on the player's head
+
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v)
+const P = { x: 0, y: 0, z: 0, tx: 0, tz: 1 }
+
+export class Colony {
+  constructor() {
+    this.x = new Float32Array(MAX_ANTS)
+    this.y = new Float32Array(MAX_ANTS)
+    this.z = new Float32Array(MAX_ANTS)
+    this.yaw = new Float32Array(MAX_ANTS)
+    this.phase = new Float32Array(MAX_ANTS)
+    this.amp = new Float32Array(MAX_ANTS)
+    this.hop = new Float32Array(MAX_ANTS).fill(1) // 0..1 of a hatching jump
+    this.hopX = new Float32Array(MAX_ANTS)
+    this.hopZ = new Float32Array(MAX_ANTS)
+    this.seed = new Float32Array(MAX_ANTS)
+    for (let i = 0; i < MAX_ANTS; i++) {
+      this.seed[i] = ((i * 7919) % 997) / 997
+      this.phase[i] = this.seed[i] * TAU
+    }
+    this.count = 0 // ants drawn
+    this.total = 0 // ants owned
+    this.trail = new Float32Array(TRAIL * 3)
+    this.head = 0
+    this.loads = [] // { id, radius, ants, x, y, z, yaw, tilt, t, from }
+    this.rush = null // { x, z, radius, ants, k }
+    this.still = 0
+    this.length = 0 // m the column reaches behind the player
+  }
+
+  // Everyone behind the hero at once (join, teleport).
+  reset(h) {
+    const dx = -Math.sin(h.yaw)
+    const dz = -Math.cos(h.yaw)
+    for (let i = 0; i < TRAIL; i++) {
+      const k = (this.head - i + TRAIL * 2) % TRAIL
+      const d = Math.min(i * STEP, 11)
+      this.trail[k * 3] = h.x + dx * d
+      this.trail[k * 3 + 1] = h.y
+      this.trail[k * 3 + 2] = h.z + dz * d
+    }
+    for (let i = 0; i < MAX_ANTS; i++) {
+      const a = this.seed[i] * TAU
+      const r = 1.5 + ((i * 31) % 17) * 0.2
+      this.x[i] = h.x + dx * 3 + Math.cos(a) * r
+      this.z[i] = h.z + dz * 3 + Math.sin(a) * r
+      this.y[i] = h.y
+      this.yaw[i] = h.yaw
+      this.hop[i] = 1
+    }
+    this.ready = true
+  }
+
+  setCount(total, cap) {
+    this.total = total
+    this.count = Math.min(total, cap, MAX_ANTS)
+  }
+  // A newborn jumps out of the nest at (x, z).
+  hatchFrom(x, z) {
+    const i = this.count - 1
+    if (i < 0) return
+    this.x[i] = this.hopX[i] = x
+    this.z[i] = this.hopZ[i] = z
+    this.hop[i] = 0
+  }
+
+  addLoad(load, from) {
+    this.loads.push({ ...load, x: from.x, y: 0, z: from.z, yaw: from.r ?? 0, tilt: 0, t: 0, fx: from.x, fz: from.z, fr: from.r ?? 0 })
+  }
+  removeLoad(id) {
+    const i = this.loads.findIndex((l) => l.id === id)
+    return i < 0 ? null : this.loads.splice(i, 1)[0]
+  }
+  get biggest() {
+    return this.loads.reduce((r, l) => Math.max(r, l.radius), 0)
+  }
+
+  sample(d) {
+    const f = Math.max(0, Math.max(0, d) / STEP + this.lead)
+    const i = Math.min(TRAIL - 2, Math.floor(f))
+    const u = Math.min(1, f - i)
+    const a = ((this.head - i + TRAIL) % TRAIL) * 3
+    const b = ((this.head - i - 1 + TRAIL) % TRAIL) * 3
+    const T = this.trail
+    P.x = T[a] + (T[b] - T[a]) * u
+    P.y = T[a + 1] + (T[b + 1] - T[a + 1]) * u
+    P.z = T[a + 2] + (T[b + 2] - T[a + 2]) * u
+    // Direction of travel, over a little length so corners stay smooth.
+    const c = ((this.head - Math.min(TRAIL - 1, i + 3) + TRAIL) % TRAIL) * 3
+    const e = ((this.head - Math.max(0, i - 2) + TRAIL) % TRAIL) * 3
+    const dx = T[e] - T[c]
+    const dz = T[e + 2] - T[c + 2]
+    const l = Math.hypot(dx, dz)
+    if (l > 1e-3) {
+      P.tx = dx / l
+      P.tz = dz / l
+    }
+    return P
+  }
+
+  // h = the hero { x, y, z, yaw, speed }
+  update(dt, t, h) {
+    if (!this.ready) this.reset(h)
+    const T = this.trail
+    let a = this.head * 3
+    let gone = Math.hypot(h.x - T[a], h.z - T[a + 2])
+    if (gone > 12) {
+      this.reset(h)
+      gone = 0
+      a = this.head * 3
+    }
+    while (gone >= STEP) {
+      const k = STEP / gone
+      const nx = T[a] + (h.x - T[a]) * k
+      const nz = T[a + 2] + (h.z - T[a + 2]) * k
+      this.head = (this.head + 1) % TRAIL
+      a = this.head * 3
+      T[a] = nx
+      T[a + 1] = h.y
+      T[a + 2] = nz
+      gone -= STEP
+    }
+    this.lead = -gone / STEP // the trail's newest point is `gone` behind the hero
+    this.still = h.speed < 0.5 ? this.still + dt : 0
+    P.tx = Math.sin(h.yaw)
+    P.tz = Math.cos(h.yaw)
+
+    // --- Loads -----------------------------------------------------------------------------
+    let back = 1.7
+    let next = 0 // next free follower
+    this.loads.forEach((l, k) => {
+      l.t += dt
+      let tx
+      let ty
+      let tz
+      let yaw
+      const mine = Math.max(0, l.ants - (k === 0 ? 1 : 0))
+      if (k === 0 && l.radius <= OVERHEAD) {
+        tx = h.x - Math.sin(h.yaw) * 0.1 + Math.sin(h.yaw) * 0.5
+        tz = h.z - Math.cos(h.yaw) * 0.1 + Math.cos(h.yaw) * 0.5
+        ty = h.y + HEAD_TOP
+        yaw = h.yaw
+      } else {
+        back += l.radius + 0.5
+        const p = this.sample(back)
+        tx = p.x
+        tz = p.z
+        ty = p.y + ANT_TOP
+        yaw = Math.atan2(p.tx, p.tz)
+        back += l.radius + 0.6
+      }
+      // Up from the ground in an arc, then carried.
+      const u = clamp(l.t / 0.5, 0, 1)
+      const e = 1 - (1 - u) ** 3
+      l.x = l.fx + (tx - l.fx) * e
+      l.z = l.fz + (tz - l.fz) * e
+      l.y = ty * e + Math.sin(u * Math.PI) * (1 + l.radius * 0.4)
+      const d = Math.atan2(Math.sin(yaw - l.yaw), Math.cos(yaw - l.yaw))
+      l.yaw += d * (1 - Math.exp(-7 * dt))
+      const beat = Math.min(1, h.speed / 8)
+      l.y += Math.abs(Math.sin(t * 9.5 + k)) * 0.09 * beat
+      l.tilt = Math.sin(t * 9.5 + k) * (0.05 + 0.03 / (0.5 + l.radius)) * beat
+      l.first = next
+      l.under = mine
+      next += mine
+    })
+
+    // --- Followers -----------------------------------------------------------------------------
+    const n = this.count
+    const free = Math.max(0, n - next)
+    const cols = clamp(Math.round(Math.sqrt(free) * 0.9), 1, 8)
+    const top = Math.max(7, h.speed * 1.45 + 5)
+    const follow = 1 - Math.exp(-9 * dt)
+    let load = 0
+    for (let i = 0; i < n; i++) {
+      let tx
+      let ty
+      let tz
+      let face = null
+      while (load < this.loads.length && i >= this.loads[load].first + this.loads[load].under) load++
+      const l = load < this.loads.length && i >= this.loads[load].first ? this.loads[load] : null
+      if (l) {
+        const j = i - l.first
+        if (load === 0 && l.radius <= OVERHEAD) {
+          const p = this.sample(1.5 + Math.floor(j / 2) * 1.1)
+          const side = l.under === 1 ? 0 : (j % 2 ? 0.5 : -0.5)
+          tx = p.x + p.tz * side
+          tz = p.z - p.tx * side
+          ty = p.y
+          face = Math.atan2(p.tx, p.tz)
+        } else {
+          // Rings under the load.
+          const u = Math.sqrt((j + 0.5) / l.under) * l.radius * 0.86
+          const ang = j * 2.39996
+          tx = l.x + Math.cos(ang) * u
+          tz = l.z + Math.sin(ang) * u
+          ty = l.y - ANT_TOP
+          if (l.t < 0.5) ty = h.y
+          face = l.yaw
+        }
+      } else if (this.rush && i - next < this.rush.ants - 1) {
+        const r = this.rush
+        const j = i - next
+        const ring = Math.max(6, r.ants)
+        const ang = ((j + 0.5) / Math.min(ring, Math.max(1, r.ants - 1))) * TAU + 0.6
+        const rad = r.radius * (0.75 + (j % 3) * 0.2) + 0.55
+        tx = r.x + Math.cos(ang) * rad
+        tz = r.z + Math.sin(ang) * rad
+        ty = h.y
+        face = Math.atan2(r.x - tx, r.z - tz)
+      } else {
+        const j = i - next
+        const row = Math.floor(j / cols)
+        const inRow = Math.min(cols, free - row * cols)
+        const p = this.sample(back + 0.5 + row * 1.12 + (j % 2) * 0.22)
+        const side = (j % cols) - (inRow - 1) / 2
+        const mill = Math.min(1, this.still * 0.5)
+        const wob = Math.sin(t * (0.5 + this.seed[i]) + this.seed[i] * 40) * mill * 0.55
+        const w2 = Math.cos(t * (0.4 + this.seed[i] * 0.8) + this.seed[i] * 70) * mill * 0.55
+        tx = p.x + p.tz * (side * 0.98 + (this.seed[i] - 0.5) * 0.3) + wob
+        tz = p.z - p.tx * (side * 0.98 + (this.seed[i] - 0.5) * 0.3) + w2
+        ty = p.y
+      }
+      let vx = (tx - this.x[i]) * follow
+      let vz = (tz - this.z[i]) * follow
+      const step = Math.hypot(vx, vz)
+      const most = top * (this.rush ? 1.5 : 1) * dt
+      if (step > most) {
+        vx *= most / step
+        vz *= most / step
+      }
+      if (this.hop[i] < 1) {
+        // Out of the nest in one big jump, then it runs to the line.
+        this.hop[i] = Math.min(1, this.hop[i] + dt / 0.65)
+        const u = this.hop[i]
+        this.x[i] = this.hopX[i] + (tx - this.hopX[i]) * Math.min(0.5, u * 0.5)
+        this.z[i] = this.hopZ[i] + (tz - this.hopZ[i]) * Math.min(0.5, u * 0.5)
+        this.y[i] = 0.8 * (1 - u) + Math.sin(u * Math.PI) * 3
+        this.yaw[i] += dt * 9 * (1 - u)
+        continue
+      }
+      this.x[i] += vx
+      this.z[i] += vz
+      this.y[i] += (ty - this.y[i]) * (1 - Math.exp(-14 * dt))
+      const speed = Math.min(step, most) / Math.max(dt, 1e-3)
+      const walking = speed > 0.35
+      const want = walking && (!face || speed > 3) ? Math.atan2(vx, vz) : face
+      if (want !== null) {
+        const d = Math.atan2(Math.sin(want - this.yaw[i]), Math.cos(want - this.yaw[i]))
+        this.yaw[i] += d * (1 - Math.exp(-11 * dt))
+      }
+      this.phase[i] = (this.phase[i] + Math.min(44, speed * 5) * dt) % (TAU * 64)
+      this.amp[i] += ((walking ? 1 : 0) - this.amp[i]) * (1 - Math.exp(-10 * dt))
+    }
+    this.length = back + Math.ceil(free / cols) * 1.12
+  }
+}

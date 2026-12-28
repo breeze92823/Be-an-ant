@@ -92,9 +92,11 @@ export function addDynamic(mesh, shape, { density = 1, friction = 0.6, restituti
   return body
 }
 
+const PLAIN = ((0x0001 << 16) | 0xffff) >>> 0
 // Fixed collider at a world transform (no body needed for static geometry).
 export function addFixed(shape, position, rotation = null, { friction = 0.8, restitution = 0 } = {}) {
   shape.setTranslation(position.x, position.y, position.z).setFriction(friction).setRestitution(restitution)
+  if (shape.collisionGroups === 0xffffffff) shape.setCollisionGroups(PLAIN) // not in the camera's way
   if (rotation) shape.setRotation({ x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w })
   return world.createCollider(shape)
 }
@@ -106,13 +108,17 @@ export function addFixedBoxFor(mesh, opts) {
   return addFixed(RAPIER.ColliderDesc.cuboid((p.width * s.x) / 2, (p.height * s.y) / 2, (p.depth * s.z) / 2), mesh.position, mesh.quaternion, opts)
 }
 
+export function removeCollider(collider) {
+  world.removeCollider(collider, false)
+}
 export function removeBody(body) {
   world.removeRigidBody(body)
 }
 
-// First fixed collider hit between two points, as a 0..1 fraction of the
-// segment (1 = clear). Crates, balls and the player never block it.
-const STATIC_ONLY = () => RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC | RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS
+// First camera-blocking collider (walls, trunks, the ground: collision group 2) between two points, as
+// a 0..1 fraction of the segment (1 = clear). Plants never block: they dissolve instead (materials.js).
+const CAMERA_GROUPS = (0xffff << 16) | 0x0002
+let ray = null
 export function segmentClear(ax, ay, az, bx, by, bz) {
   if (!world) return 1
   const dx = bx - ax
@@ -120,8 +126,14 @@ export function segmentClear(ax, ay, az, bx, by, bz) {
   const dz = bz - az
   const len = Math.hypot(dx, dy, dz)
   if (len < 1e-4) return 1
-  const r = new RAPIER.Ray({ x: ax, y: ay, z: az }, { x: dx / len, y: dy / len, z: dz / len })
-  const hit = world.castRay(r, len, true, STATIC_ONLY())
+  ray ??= new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 })
+  ray.origin.x = ax
+  ray.origin.y = ay
+  ray.origin.z = az
+  ray.dir.x = dx / len
+  ray.dir.y = dy / len
+  ray.dir.z = dz / len
+  const hit = world.castRay(ray, len, true, undefined, CAMERA_GROUPS)
   if (!hit) return 1
   return (hit.timeOfImpact ?? hit.toi) / len
 }

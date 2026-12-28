@@ -10,6 +10,8 @@ export const inputState = {
   zoom: 0, // wheel notches since the camera last read them (+ = away)
   sprint: false,
   jump: false, // edge: cleared by player.js
+  action: false, // E or the big button is held (actions.js)
+  frozen: false, // an ad break or a lost focus: nothing moves
 }
 
 // One wheel notch per WheelEvent.deltaMode (pixels, lines, pages), so a trackpad
@@ -20,12 +22,18 @@ const held = new Set()
 const keyActions = new Map() // code -> fn, for one-shot keys (mode toggle, day/night...)
 let orbiting = false // right-drag fallback where pointer lock is refused
 let canvas = null
-const touch = { x: 0, z: 0, sprint: false }
+const touch = { x: 0, z: 0, sprint: false, action: false }
 
 export const isLocked = () => !!canvas && document.pointerLockElement === canvas
 // Pointer lock can reject (sandboxed frame, post-Escape cooldown); that is not a fault.
+let lockAllowed = true
+// The portal says when it needs the cursor (its menu, a purchase window).
+export function allowLock(on) {
+  lockAllowed = on
+  if (!on && isLocked()) document.exitPointerLock()
+}
 export function requestLock() {
-  if (!canvas || isLocked()) return
+  if (!canvas || isLocked() || !lockAllowed || inputState.frozen) return
   const r = canvas.requestPointerLock?.()
   if (r instanceof Promise) r.catch(() => {})
 }
@@ -44,6 +52,7 @@ function recomputeMove() {
   if (held.has('KeyA') || held.has('ArrowLeft')) x -= 1
   inputState.move.x = Math.max(-1, Math.min(1, x + touch.x))
   inputState.move.z = Math.max(-1, Math.min(1, z + touch.z))
+  inputState.action = held.has('KeyE') || touch.action
   inputState.sprint = held.has('ShiftLeft') || held.has('ShiftRight') || touch.sprint
 }
 
@@ -59,17 +68,32 @@ export function setTouchSprint(on) {
   recomputeMove()
 }
 
-export function install(showMenu, canvasEl) {
+export function setTouchAction(on) {
+  touch.action = on
+  recomputeMove()
+}
+// Lets go of everything (ad break, tab switch).
+export function releaseAll() {
+  held.clear()
+  orbiting = false
+  touch.x = touch.z = 0
+  touch.sprint = touch.action = false
+  inputState.jump = false
+  recomputeMove()
+}
+
+// showMenu opens Bloxity's menu; closeWindow closes an open game window first (true = there was one).
+export function install(showMenu, canvasEl, closeWindow = () => false) {
   canvas = canvasEl
   document.addEventListener('pointerlockchange', () => {
     if (isLocked()) orbiting = false
   })
   window.addEventListener('keydown', (e) => {
-    if (e.target instanceof HTMLInputElement) return
+    if (e.target instanceof HTMLInputElement || inputState.frozen) return
     if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault()
     if (e.repeat) return
     if (e.code === 'Escape') {
-      showMenu()
+      if (!closeWindow()) showMenu()
       return
     }
     held.add(e.code)
@@ -86,8 +110,7 @@ export function install(showMenu, canvasEl) {
     if (e.button === 2 && !isLocked()) orbiting = true
     if (e.button === 0 && onWorld && e.pointerType === 'mouse') {
       // A click on the world takes the cursor (Esc gives it back; never on touch: there is no
-      // cursor), also mid-race, where the click is a boost tap too. Until the lock lands (or where
-      // it is refused) the drag turns the camera instead.
+      // cursor). Until the lock lands (or where it is refused) the drag turns the camera instead.
       requestLock()
       if (!isLocked()) orbiting = true
     }
@@ -111,10 +134,5 @@ export function install(showMenu, canvasEl) {
     { passive: false },
   )
   window.addEventListener('contextmenu', (e) => e.preventDefault())
-  window.addEventListener('blur', () => {
-    held.clear()
-    orbiting = false
-    inputState.jump = false
-    recomputeMove()
-  })
+  window.addEventListener('blur', releaseAll)
 }

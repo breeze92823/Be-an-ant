@@ -1,13 +1,13 @@
 import { inputState } from './input.js'
 import { getYaw, syncYawToPlayer } from './camera.js'
-import { isFirstPerson } from './modes.js'
 import { RAPIER, alpha, onTick, world } from './physics.js'
-import { PHYSICS, PLAYER_DIMS, SPAWN, SPAWN_FACING } from './config.js'
+import { PHYSICS, PLAYER_DIMS } from './config.js'
+import { MOVE } from './game/data.js'
 
 // The local player singleton, mutated in place. A kinematic Rapier capsule
 // driven by Rapier's KinematicCharacterController: it slides along walls,
 // autosteps small ledges, climbs slopes up to PHYSICS.maxSlope, snaps down
-// steps and shoves dynamic bodies (crates, balls) with PHYSICS.pushMass.
+// steps.
 // Gravity, jumping (with coyote time and a jump buffer) and acceleration are
 // ours; collision resolution is Rapier's. Stepped once per physics tick.
 export const player = {
@@ -15,9 +15,14 @@ export const player = {
   renderPosition: { x: 0, y: 0, z: 0 }, // feet, interpolated for this frame
   velocity: { x: 0, y: 0, z: 0 },
   grounded: true,
-  facing: SPAWN_FACING, // yaw the character model faces, radians
+  facing: 0, // yaw the character model faces, radians
   dims: { ...PLAYER_DIMS },
+  speedScale: 1, // upgrades, carried load, event knobs
+  gravityScale: 1,
+  jumped: false, // set on take-off, cleared by whoever shows it
+  landed: 0, // m/s of the last landing, cleared by whoever shows it
 }
+const spawn = { x: 0, y: 0.05, z: 0, facing: 0 }
 
 const HALF = PLAYER_DIMS.height / 2 // capsule centre above the feet
 const prev = { x: 0, y: 0, z: 0 }
@@ -29,7 +34,7 @@ let jumpQueued = 0 // s left on a buffered jump
 
 export function createPlayerBody() {
   const r = PLAYER_DIMS.radius
-  body = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(SPAWN.x, SPAWN.y + HALF, SPAWN.z))
+  body = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(spawn.x, spawn.y + HALF, spawn.z))
   collider = world.createCollider(RAPIER.ColliderDesc.capsule(HALF - r, r).setFriction(0), body)
 
   controller = world.createCharacterController(0.02)
@@ -38,22 +43,25 @@ export function createPlayerBody() {
   controller.enableSnapToGround(PHYSICS.snapToGround)
   controller.setMaxSlopeClimbAngle((PHYSICS.maxSlope * Math.PI) / 180)
   controller.setMinSlopeSlideAngle(((PHYSICS.maxSlope + 5) * Math.PI) / 180)
-  controller.setApplyImpulsesToDynamicBodies(true)
-  controller.setCharacterMass(PHYSICS.pushMass)
 
   resetPlayer()
   onTick(step)
 }
 
-export function resetPlayer(spawn = SPAWN, facing = SPAWN_FACING) {
-  player.position.x = prev.x = player.renderPosition.x = spawn.x
-  player.position.y = prev.y = player.renderPosition.y = spawn.y
-  player.position.z = prev.z = player.renderPosition.z = spawn.z
+// Where falling out of the world puts the player back: their plot.
+export function setSpawn(x, z, facing) {
+  Object.assign(spawn, { x, z, facing })
+}
+export function resetPlayer(at = spawn, facing = spawn.facing) {
+  const { x, y, z } = at
+  player.position.x = prev.x = player.renderPosition.x = x
+  player.position.y = prev.y = player.renderPosition.y = y
+  player.position.z = prev.z = player.renderPosition.z = z
   player.velocity.x = player.velocity.y = player.velocity.z = 0
   player.grounded = true
   player.facing = facing
-  body?.setTranslation({ x: spawn.x, y: spawn.y + HALF, z: spawn.z }, true)
-  body?.setNextKinematicTranslation({ x: spawn.x, y: spawn.y + HALF, z: spawn.z })
+  body?.setTranslation({ x, y: y + HALF, z }, true)
+  body?.setNextKinematicTranslation({ x, y: y + HALF, z })
 }
 
 export function respawn() {
@@ -62,6 +70,7 @@ export function respawn() {
 }
 
 const TAU = Math.PI * 2
+const STILL = { x: 0, z: 0 }
 // Turns angle `from` toward `to` by at most maxDelta, the short way round.
 function rotateTowards(from, to, maxDelta) {
   const diff = Math.atan2(Math.sin(to - from), Math.cos(to - from))
@@ -95,12 +104,12 @@ function step(dt) {
   const fwdZ = -Math.cos(yaw)
   const rightX = Math.cos(yaw)
   const rightZ = -Math.sin(yaw)
-  const mv = inputState.move
+  const mv = inputState.frozen ? STILL : inputState.move
   const len = Math.hypot(mv.x, mv.z)
   const scale = len > 1 ? 1 / len : 1
   const wishX = (fwdX * mv.z + rightX * mv.x) * scale
   const wishZ = (fwdZ * mv.z + rightZ * mv.x) * scale
-  const speed = inputState.sprint ? PHYSICS.sprintSpeed : PHYSICS.walkSpeed
+  const speed = (inputState.sprint ? MOVE.run : MOVE.walk) * player.speedScale
 
   const rate = !player.grounded ? PHYSICS.airAccel : len > 0.01 ? PHYSICS.accel : PHYSICS.decel
   approach2D(player.velocity, wishX * speed, wishZ * speed, rate * dt)
@@ -117,16 +126,19 @@ function step(dt) {
     jumpQueued = 0
     sinceGrounded = PHYSICS.coyoteTime + 1
     jumped = true
+    player.jumped = true
   }
   jumpQueued = Math.max(0, jumpQueued - dt)
 
-  player.velocity.y += PHYSICS.gravity * dt
+  player.velocity.y += PHYSICS.gravity * player.gravityScale * dt
   if (player.grounded && !jumped && player.velocity.y < -2) player.velocity.y = -2 // stay pressed to slopes
 
   const desired = { x: player.velocity.x * dt, y: player.velocity.y * dt, z: player.velocity.z * dt }
   controller.computeColliderMovement(collider, desired, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS)
   const moved = controller.computedMovement()
+  const wasAir = !player.grounded
   player.grounded = !jumped && controller.computedGrounded()
+  if (wasAir && player.grounded) player.landed = -player.velocity.y
 
   // Blocked vertically: a ceiling stops the rise, the floor stops the fall.
   if (player.velocity.y > 0 && moved.y < desired.y * 0.5) player.velocity.y = 0
@@ -146,9 +158,8 @@ function step(dt) {
     return
   }
 
-  // The body turns toward its heading; in first person it always faces the view.
-  if (isFirstPerson()) player.facing = yaw + Math.PI
-  else if (Math.hypot(wishX, wishZ) > 0.05) {
+  // The body turns toward its heading.
+  if (Math.hypot(wishX, wishZ) > 0.05) {
     player.facing = rotateTowards(player.facing, Math.atan2(wishX, wishZ), PHYSICS.turnSpeed * dt)
   }
 }

@@ -1,36 +1,30 @@
-# Be an Ant
+# Be an Ant (client)
 
-## Repos
-- Frontend (this repo): `C:\ThreeJS\Be-an-ant\Be-an-ant`
-- Backend: `C:\ThreeJS\Be-an-ant\Be-an-ant-backend` (Colyseus + MongoDB game server, see its CLAUDE.md). "Backend" always means this folder; "frontend" means this repo. **The frontend no longer talks to it**: `net.js` was removed with the old game, so saving and multiplayer have to be rebuilt.
-- Reference game for Bloxity patterns: `C:\ThreeJS\Clean-leaves-for-loot\Clean-leaves-for-loot` (the avatar/ and bloxity.js code here was ported from it).
+Multiplayer ant colony game: find food in a giant garden, carry it home, level the nest, hatch ants. Vanilla Three.js + Vite + Rapier + `@colyseus/sdk`. Everything (models, textures, sounds, music, icons) is made in code; the only model file is Bloxity's base rig `public/avatars/player.glb`.
 
-## Current state: empty base
-This repo was a boat-racing game. All of it has been removed because Be an Ant is a new theme. What is left is the base to build on: **the player, the ground, material/texture helpers, physics and the sky**, drawn by a small `main.js`. There is no HUD, no windows, no audio, no networking, no saves and no game rules yet.
+- Server: `../Be-an-ant-backend` (its own CLAUDE.md). Bloxity status table: `docs/BLOXITY_FEATURES.md`. Game facts for Bloxity: `BLOXITY_CODE_METADATA.md`.
+- `npm run dev` plays offline. `?server=ws://localhost:2567&as=kim` plays on a local server as test account "kim". `?online` asks the real matchmaker.
+- `npm test` rules and simulation. `npm run economy` prints how fast three kinds of player progress. `npm run build`.
+- **After any change in `src/game/` run `npm run sync`**: the server has its own copy and its tests fail while they differ. If a rule changed on purpose, run `node scripts/make-cases.mjs` first and read the diff of `test/rules-cases.json`.
 
-Three.js (vanilla, no React) + Vite + Rapier (`@dimforge/rapier3d-compat`, wasm inlined; `main.js` awaits its init at top level, hence `build.target: 'es2022'`). Everything is procedural (canvas textures); the only imported model is the Bloxity base rig `public/avatars/player.glb`. Font: Fredoka (loaded in `index.html`).
+## Rules that must hold
+- No Gems, Robux or any premium currency. Everything costs Cookies. Videos never give lifting power.
+- The server decides everything; the client only asks and guesses ahead. Offline progress stays in this browser and is never sent to the server.
+- The middle 60% of the screen holds no permanent HUD. Nothing goes under Bloxity's areas (`bloxity.onReservedAreas`). Never draw what Bloxity draws. Never bind P or Enter.
+- Every action works by touch at 360x640, 375x812 and 812x375. Targets are at least 44 px.
+- Every SDK call goes through `src/bloxity.js` and may not throw. Bloxity addresses come only from `environment()`.
+- Budgets: phone under 100 draw calls and 150k triangles, desktop under 200 and 500k, with 6 players of 100 ants.
 
-- `npm run dev` / `npm run build`. `VITE_DEV_MODE=true` (see `.env.example`) skips the Bloxity SDK/CDN. Deploy: `.github/workflows/deploy.yml` uploads `dist/` to Bloxity Hosting (main = prod, dev = dev channel).
-- All tunables are in `src/config.js` (the rest of `src/` holds no theme values). It now has: identity (`GAME_SLUG`, `GAME_TITLE`, `DEV_MODE`), the ground (`BEACH`, `WATER`, `SPAWN`, `SPAWN_FACING`), `MODES`, `PHYSICS`, `PLAYER_DIMS`, the look (`RENDER`, `FOG`, `TIME_OF_DAY`, `LIGHT`, `CHARACTER_COLORS`, `MATERIAL_PBR`, `GRAPHICS_PRESETS`, `BLOOM`, `NEON`, `graphicsPreset`), `TOUCH`, `CAMERA`, `SETTINGS`, and the rig (`RIG*`, `PROPORTIONS`, `ANIM`).
-- All Bloxity SDK calls go through `src/bloxity.js` and must never throw (SDK may be blocked). It handles init/loading steps, auth (user/guest), settings (`graphics_quality`, `camera_sensitivity`, `show_fps`, `fullscreen`), avatar + proportion change events, the portal `respawn_request` event, the avatar customizer, and the matchmaker helpers the future net layer needs (`resolveServerEndpoint`, `locateRoom`, `updateRoom`).
+## Where things are (`src/`)
+- `game/` pure rules, no Three.js: `data.js` (every number: food, costs, quests, shop, `AREAS`), `rules.js` (functions over a save), `sim.js` (one garden, authoritative; its header lists all messages).
+- `net/`: `local.js` (sim in the page), `remote.js` (Colyseus room, reconnects), `session.js` (which one, and switching).
+- `client.js`: messages to views, what can be done here (`findAction`), instant reactions, `S.pending` = lifts not yet confirmed. `players.js`: one player as drawn, smooth remote movement on the sender's clock. `main.js`: boot order, settings, loop, dev tools.
+- `ant/`: `model.js` (three body versions), `look.js` (Bloxity look -> head geometry + one texture + portrait), `hero.js` (skinned player ant), `colony.js` (follower steering), `swarm.js` (instanced drawing), `materials.js`.
+- `world/`: `geo.js` (geometry toolkit, `setDetail` for phones), `materials.js` (wind, cloud shadows, scenery dissolving in front of the player), `ground.js`, `garden.js`, `plants.js`, `mound.js` (nest by level), `plots.js`, `treat.js`.
+- `food/`, `fx/` (particles, flying Cookies, arrow, life and weather), `audio/` (`synth.js` effects, `music.worker.js` music, `audio.js` engine), `ui/` (HUD, windows, labels, videos, icons, thumbnails).
+- `config.js`: all client tunables. `quality.js` lowers detail when the frame rate stays low.
 
-## Files (`src/`)
-- `main.js`: boot order = Bloxity SDK -> renderer -> Rapier -> sea + clouds, lighting, ground slab + colliders, player body -> avatar (async, swaps in when ready) -> loop (physics, interpolate player, avatar animator, camera, sea ripples, lighting, bloom render). `__game` (dev only) exposes `player`, `scene`, `renderer`, `camera`, `postfx`, `bodies`, `toggleMode`, `teleport(x, y, z, facing)` (facing `Math.PI` = north, -Z).
-- **Player**: `player.js` kinematic capsule + Rapier `KinematicCharacterController` (autostep, slopes, snap-to-ground, pushes dynamic bodies), own gravity/jump (coyote time + buffer). Feet position is `player.position`; `player.renderPosition` is interpolated for drawing. Falling below `PHYSICS.killY` respawns. `camera.js` third-person chase cam (boom, wheel zoom, wall clearance via `segmentClear`, speed FOV) and first person at the inner zoom end; `modes.js` `character` (avatar visible) / `player` (first person, avatar hidden), V toggles. `input.js` keyboard / mouse / pointer lock into `inputState`; `touch.js` + `touch.css` touch controls.
-- `avatar/`: `character.js` (player.glb or procedural fallback), `loader.js` (Bloxity cosmetics + proportions from the CDN, `cdn.js`), `rig.js` + `animator.js` (procedural idle/run/airborne/landing; tunables in `ANIM`).
-- **Physics**: `physics.js` Rapier world, fixed 60 Hz step with an accumulator; dynamic meshes bound via `bindMesh`/`addDynamic` are interpolated between ticks. Static geometry uses `addFixed` / `addFixedBoxFor`. `segmentClear` is the camera's ray against static colliders only.
-- **Ground**: `world.js` `buildGround(scene)` (the pale cracked-sand slab with rounded edge and a shallow-water band, through `buildSlab`), `landColliders()` (the slab's convex hull + an invisible fence on every edge), `createWorld(scene)` (the sea + clouds; `.update(dt, elapsed)` scrolls the ripples, `.setSeaColor`). The slab outline is `BEACH` in config; the new lego-style lobby will replace it.
-- **Sky and light**: `lighting.js` sky shader, stars, PMREM environment, shadowed sun following the player, fog, day/night blend (N). `addLamp` and `setMoods(sky)` are unused hooks. `postfx.js` bloom (EffectComposer: HDR half-float render -> UnrealBloomPass -> OutputPass), on for the High/Ultra presets only (`BLOOM`; threshold 2.0 so sunlit surfaces never bloom).
-- **Materials and textures**: `textures.js` canvas painters (cracked sand, water ripples, grass/tiles/crates/planks, outlined text, soft dots, sparkles, ...) and `toTexture` / `mulberry32`. `propkit.js` shared prop helpers: `std`, `glow`, `neon(color, k)` (unlit, HDR-bright with bloom; switched by `setNeonBloom`), `put`, `solidBox` / `solidPole` colliders, `label` (outlined text sprite, repainted once Fredoka loads). `bake.js` merges a Group's static meshes to one mesh per material (draw-call saver; unused so far).
-- Controls: WASD/arrows, Shift sprint, Space jump, mouse look (click grabs the cursor = pointer lock, Esc releases it, then Esc opens the portal menu), wheel zoom, V mode, N day/night, R respawn. Never bind P (CrazyGames: Boxity's pause menu).
-- Graphics: `graphicsPreset(name)` in config resolves the preset; on coarse pointers the default is Medium and every preset is capped by `MOBILE_GRAPHICS_CAP` (DPR 1.5, 1024 shadow map, no bloom), because the Bloxity SDK sends `High` itself.
-- Boxity layout (required to publish, docs.bloxity.io Platform UI rules): Boxity draws the menu / pause menu, chat, emotes, avatar editor, invite, leaderboard and sign-in itself in a toolbar in the top-left corner with the chat feed under it, so the game never draws those buttons and keeps any HUD out of those rectangles (`bloxity.onReservedAreas`).
-
-## Mobile & responsive (required for every change)
-The game must play on phones and tablets (portrait and landscape) as well as desktop. Treat a feature as unfinished until it works on touch and on a small screen.
-- **Input**: every action needs a touch path, not just a key. Use Pointer Events (`pointerdown/move/up`, check `e.pointerType`), never mouse-only events. Layout (implemented in `src/touch.js`): left-thumb virtual joystick -> `inputState.move`, right-side drag -> `inputState.look`, on-screen buttons for jump/sprint/mode/etc., pinch -> `inputState.zoom`. Everything still feeds `inputState` in `src/input.js` so game code stays input-agnostic. Pointer lock does not exist on touch; never rely on it.
-- **Detection**: decide touch UI with `matchMedia('(pointer: coarse)')` / `navigator.maxTouchPoints`, not the user agent. Show touch controls only on coarse pointers; a device can have both.
-- **Layout/UI**: HUD and menus use relative units (`%`, `vw/vh`, `dvh`, `clamp()`) and flexbox/grid, no fixed pixel layouts. Tap targets >= 44px. Respect notches with `env(safe-area-inset-*)` (viewport already has `viewport-fit=cover`). Text readable at 360px width. No hover-only interactions. Add `touch-action: none` on the canvas and game controls so the browser does not scroll/zoom.
-- **Resize/orientation**: anything sized to the screen (camera aspect, renderer, HUD) must react to `resize` (covers orientation changes). Use `visualViewport` where the on-screen keyboard or browser bars matter.
-- **Performance**: mobile GPUs are weak. Respect the `graphics_quality` presets in `src/config.js` (cap DPR, shadow map size, draw distance); default to a lower preset on coarse-pointer devices. Avoid per-frame allocations; keep draw calls and texture sizes low.
-- **Testing**: check every UI/input change at a phone viewport (e.g. 375x812 and landscape 812x375) with touch emulation, plus desktop, before calling it done.
+## Testing by hand
+- `__game` in the console (dev): `cheat({ cookies: 1e6 })`, `teleport(x, z)`, `await go(x, z)`, `await use(seconds)`. `?bots=5&botants=100` adds dev-only neighbours. F3 or `?debug` shows FPS, draw calls, triangles, ants and sounds.
+- Hot reload is off on purpose (`vite.config.js`): it left two copies of modules running.
+- Another area later: add it to `AREAS` in `game/data.js`; `world/garden.js` draws the kinds of props listed there.

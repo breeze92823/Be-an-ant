@@ -22,8 +22,6 @@ import {
 import { MATERIAL_PBR, PLAYER_DIMS, PROPORTIONS, RIG, RIG_HEIGHT, clamp } from '../config.js'
 import { AVATAR_SLOTS, assetUrl, composedSkinUrl, describeItem, isEquipped, itemUrls, partUrl, skinUrl } from './cdn.js'
 
-const HAT_LIFT = 0.8
-
 const gltfLoader = new GLTFLoader()
 const objLoader = new OBJLoader()
 const textureLoader = new TextureLoader()
@@ -194,8 +192,7 @@ async function applyItem(root, slot, id) {
   })
   // Hats are authored for the portal rig, whose renderer parents them to the
   // head bone lifted 0.8 up; at the bone origin they sink into the head.
-  if (slot.at) object.position.set(...slot.at)
-  else if (slot.key === 'hatId') object.position.set(0, HAT_LIFT, 0)
+  object.position.set(...slot.at)
   anchor.add(object)
 }
 

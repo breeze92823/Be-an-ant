@@ -9,7 +9,6 @@ import {
   HemisphereLight,
   Mesh,
   PMREMGenerator,
-  PointLight,
   Points,
   PointsMaterial,
   Scene,
@@ -20,16 +19,16 @@ import {
 import { FOG, LIGHT, TIME_OF_DAY } from './config.js'
 import { mulberry32 } from './textures.js'
 
-// All scene lighting, blended between two moods (TIME_OF_DAY.day / .night):
+// All scene lighting, blended between the moods of TIME_OF_DAY:
 //  - a gradient sky shader with a sun/moon disc and glow
 //  - image-based lighting: the sky is baked into a PMREM environment map, so
 //    every PBR material picks up matching ambient light and reflections
 //    (re-baked as the mood changes)
 //  - a hemisphere fill + one shadow-casting directional sun whose shadow box
 //    follows the player (full shadow resolution over a small area)
-//  - warm point-light lamps that switch on at night, with emissive bulbs
 //  - distance fog in the horizon colour, stars at night, and tone-mapping
-//    exposure, all following the same blend.
+//    exposure, all following the same blend
+//  - live event looks (sky, fog, light) on top.
 const SKY_RADIUS = 500
 
 const skyVertex = /* glsl */ `
@@ -77,9 +76,8 @@ function makeStars(count = 1400) {
 }
 
 export function createLighting(scene, renderer, preset) {
-  // The two moods in use: TIME_OF_DAY, or a world's own sky (setMoods).
-  let D = TIME_OF_DAY.day
-  let N = TIME_OF_DAY.night
+  let D = TIME_OF_DAY.day // blending from ...
+  let N = TIME_OF_DAY.day // ... to
 
   // --- Sky + stars ---
   const skyMaterial = new ShaderMaterial({
@@ -109,9 +107,9 @@ export function createLighting(scene, renderer, preset) {
   sun.castShadow = preset.shadows
   sun.shadow.mapSize.set(preset.shadowMap, preset.shadowMap)
   const r = LIGHT.shadowRange
-  Object.assign(sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: 220 })
+  Object.assign(sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: 190 })
   sun.shadow.bias = -0.0004
-  sun.shadow.normalBias = 0.03
+  sun.shadow.normalBias = 0.06
   scene.add(hemi, sun, sun.target)
 
   // --- Image-based lighting: bake the sky into an environment map ---
@@ -128,19 +126,9 @@ export function createLighting(scene, renderer, preset) {
     bakedAt = night
   }
 
-  // --- Lamps (none placed right now) ---
-  const lamps = [] // { light, bulb }
-  function addLamp(x, y, z, bulbMaterial) {
-    const light = new PointLight(LIGHT.lampColor, 0, LIGHT.lampDistance, 2)
-    light.position.set(x, y, z)
-    scene.add(light)
-    lamps.push({ light, bulb: bulbMaterial })
-    apply()
-    return light
-  }
-
   // --- Day/night blend ---
-  let night = 0 // 0 = day, 1 = night
+  let knobs = {}
+  let night = 0 // 0..1 of the way from D to N
   let target = 0
   const dir = new Vector3()
   const tmpA = new Vector3()
@@ -168,30 +156,36 @@ export function createLighting(scene, renderer, preset) {
     sunDirection(N.sunElevation, N.sunAzimuth, tmpB)
     dir.lerpVectors(tmpA, tmpB, t).normalize()
     skyMaterial.uniforms.sunDir.value.copy(dir)
-    const lampLevel = lerp(D.lampIntensity, N.lampIntensity, t)
-    for (const lamp of lamps) {
-      lamp.light.intensity = lampLevel
-      lamp.bulb.emissiveIntensity = 0.3 + (lampLevel / N.lampIntensity) * 3
-    }
+    // Live event looks (Bloxity knobs) sit on top of the mood.
+    if (knobs.skyColor) skyMaterial.uniforms.top.value.lerp(c.set(knobs.skyColor), 0.8)
+    if (knobs.skyColor) skyMaterial.uniforms.bottom.value.lerp(c.set(knobs.skyColor), 0.3)
+    if (knobs.fogColor) scene.fog.color.lerp(c.set(knobs.fogColor), 0.85)
+    const dense = 1 + (knobs.fogDensity ?? 0) * 4
+    scene.fog.near = FOG.near / dense
+    scene.fog.far = FOG.far / dense
+    if (knobs.lightTint) sun.color.lerp(c.set(knobs.lightTint), 0.7)
+    sun.intensity *= knobs.lightIntensity ?? 1
+    hemi.intensity *= 0.7 + 0.3 * (knobs.lightIntensity ?? 1) // dark events stay playable
   }
 
   apply()
   bakeEnvironment(0)
 
+  const snap = new Vector3()
   return {
     sun,
-    addLamp,
-    isNight: () => target === 1,
-    // A world's sky { day, night } (WORLDS): swapped at once, keeping day or night as it is.
-    setMoods(sky) {
-      if (sky.day === D && sky.night === N) return
-      D = sky.day
-      N = sky.night
+    // Event looks { skyColor, fogColor, fogDensity, lightTint, lightIntensity, timeOfDay }.
+    setKnobs(next) {
+      knobs = next
+      const mood = TIME_OF_DAY[next.timeOfDay] ?? TIME_OF_DAY.day
+      if (mood !== N) {
+        D = N
+        N = mood
+        night = 0
+        target = 1
+      }
       apply()
       bakeEnvironment(night)
-    },
-    toggleDayNight() {
-      target = target === 1 ? 0 : 1
     },
     setShadows(next) {
       sun.castShadow = next.shadows
@@ -201,7 +195,8 @@ export function createLighting(scene, renderer, preset) {
         sun.shadow.map = null
       }
     },
-    // Called every frame with the player's position so the sun's shadow box and the sky follow them.
+    // Every frame: the sky and the sun's shadow box follow the player (moved in whole shadow texels, so
+    // shadow edges do not crawl).
     update(dt, focus) {
       if (night !== target) {
         const stepAmount = dt / TIME_OF_DAY.transition
@@ -211,8 +206,10 @@ export function createLighting(scene, renderer, preset) {
       }
       sky.position.set(focus.x, 0, focus.z)
       stars.position.copy(sky.position)
-      sun.position.set(focus.x + dir.x * 90, focus.y + dir.y * 90, focus.z + dir.z * 90)
-      sun.target.position.set(focus.x, focus.y, focus.z)
+      const texel = (LIGHT.shadowRange * 2) / sun.shadow.mapSize.x * 4
+      snap.set(Math.round(focus.x / texel) * texel, 0, Math.round(focus.z / texel) * texel)
+      sun.position.copy(dir).multiplyScalar(90).add(snap)
+      sun.target.position.copy(snap)
       sun.target.updateMatrixWorld()
     },
   }

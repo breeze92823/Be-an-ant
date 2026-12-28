@@ -6,15 +6,12 @@
   z-index: 10;
   pointer-events: none;
   font-family: 'Fredoka', system-ui, sans-serif;
-  --pad: clamp(12px, 3vmin, 24px);
+  --pad: clamp(10px, 3vmin, 24px);
   --safe-l: env(safe-area-inset-left, 0px);
   --safe-r: env(safe-area-inset-right, 0px);
-  --safe-t: env(safe-area-inset-top, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
 }
-.touch-ui .touch-root {
-  display: block;
-}
+.touch-ui .touch-root { display: block; }
 .touch-root * {
   touch-action: none;
   user-select: none;
@@ -24,40 +21,28 @@
 }
 
 /* --- Zones: the left part moves, the rest looks ------------------------------ */
-.touch-zone {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  pointer-events: auto;
-}
-.touch-left {
-  left: 0;
-  width: 45%;
-}
-.touch-right {
-  right: 0;
-  width: 55%;
-}
+.touch-zone { position: absolute; top: 0; bottom: 0; pointer-events: auto; }
+.touch-left { left: 0; width: 45%; }
+.touch-right { right: 0; width: 55%; }
 
-/* --- Floating joystick -------------------------------------------------------- */
+/* --- Floating stick ------------------------------------------------------------ */
 .joy-base {
   --size: clamp(104px, 28vmin, 150px);
   position: absolute;
   /* Resting spot (a hint); while held it is moved under the thumb. */
-  left: calc(var(--safe-l) + var(--pad) + var(--size) / 2 + 8px);
-  top: calc(100% - var(--safe-b) - var(--pad) - var(--size) / 2 - 8px);
+  left: calc(var(--safe-l) + var(--pad) + var(--size) / 2);
+  top: calc(100% - var(--safe-b) - var(--pad) - var(--size) / 2);
   width: var(--size);
   height: var(--size);
   margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2);
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.12);
-  border: 2px solid rgba(255, 255, 255, 0.35);
-  opacity: 0.55;
-  transition: opacity 0.15s;
+  background: rgba(23, 19, 28, 0.2);
+  border: 3px solid rgba(255, 253, 244, 0.5);
+  opacity: 0.6;
+  transition: opacity 0.15s, border-color 0.15s;
 }
-.joy-base.active {
-  opacity: 1;
-}
+.joy-base.active { opacity: 1; }
+.joy-base.run { border-color: #ffd23f; }
 .joy-knob {
   position: absolute;
   left: 50%;
@@ -66,86 +51,47 @@
   height: 44%;
   margin: -22% 0 0 -22%;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.75);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  background: #fffdf4;
+  border: 3px solid #17131c;
+  box-shadow: 0 3px 0 rgba(23, 19, 28, 0.5);
 }
 
-/* --- Buttons -------------------------------------------------------------------- */
+/* --- Buttons: the action button biggest, closest to the thumb ----------------------- */
+.touch-cluster {
+  --main: clamp(84px, 24vmin, 112px);
+  --side: clamp(52px, 14vmin, 66px);
+  position: absolute;
+  right: calc(var(--safe-r) + var(--pad));
+  bottom: calc(var(--safe-b) + var(--pad));
+  width: calc(var(--main) + var(--side) + 10px);
+  height: calc(var(--main) + var(--side) + 10px);
+}
 .touch-btn {
+  position: absolute;
   pointer-events: auto;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 2px solid rgba(255, 255, 255, 0.45);
+  border: 3.5px solid #17131c;
   border-radius: 50%;
-  background: rgba(11, 42, 85, 0.45);
-  color: #fff;
-  font-family: inherit;
-  font-weight: 600;
-  font-size: clamp(12px, 3.2vmin, 16px);
-  line-height: 1;
-  letter-spacing: 0.04em;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
+  background: #fffaf0;
+  color: #17131c;
+  font: 700 13px/1 'Fredoka', system-ui, sans-serif;
+  box-shadow: 0 4px 0 #17131c;
+  transition: transform 0.08s;
 }
-.touch-btn:active,
-.touch-btn.on {
-  background: rgba(255, 196, 64, 0.75);
-  border-color: #fff;
-}
-.touch-btn svg {
-  width: 55%;
-  height: 55%;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2.2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.touch-top {
-  position: absolute;
-  top: calc(var(--safe-t) + var(--pad));
-  right: calc(var(--safe-r) + var(--pad));
-  display: flex;
-  gap: 10px;
-}
-.touch-btn.small {
-  width: 44px;
-  height: 44px;
-}
-
-/* Thumb arc in the bottom-right corner: jump biggest and closest to the thumb. */
-.touch-cluster {
-  --jump: clamp(72px, 20vmin, 100px);
-  --side: clamp(52px, 14vmin, 70px);
-  position: absolute;
-  right: calc(var(--safe-r) + var(--pad));
-  bottom: calc(var(--safe-b) + var(--pad));
-  width: calc(var(--jump) + var(--side) + 12px);
-  height: calc(var(--jump) + var(--side) + 12px);
-}
-.touch-cluster .touch-btn {
-  position: absolute;
-}
-.touch-btn.jump {
-  right: 0;
-  bottom: 0;
-  width: var(--jump);
-  height: var(--jump);
-  font-size: clamp(14px, 3.8vmin, 18px);
-}
-.touch-btn.sprint {
-  left: 0;
-  bottom: calc((var(--jump) - var(--side)) / 2);
-  width: var(--side);
-  height: var(--side);
-}
-.touch-btn.mode {
-  top: 0;
-  right: calc((var(--jump) - var(--side)) / 2);
-  width: var(--side);
-  height: var(--side);
-}
+.touch-btn[hidden] { display: none; }
+.touch-btn.down { transform: translateY(3px) scale(0.96); box-shadow: 0 1px 0 #17131c; }
+.touch-btn svg { width: 52%; height: 52%; fill: currentColor; stroke: none; }
+.touch-btn.action { right: 0; bottom: 0; width: var(--main); height: var(--main); flex-direction: column; }
+.touch-btn.action.idle { opacity: 0.45; }
+.touch-btn.action.bad { background: #ffe1df; }
+.touch-btn.action .face { display: flex; align-items: center; justify-content: center; width: 60%; height: 46%; }
+.touch-btn.action .face svg, .touch-btn.action .face img { width: 100%; height: 100%; object-fit: contain; }
+.touch-btn.action .cap { max-width: 88%; text-align: center; font-size: clamp(12px, 3.6vmin, 15px); line-height: 1.02; }
+.touch-btn.action .ring { position: absolute; inset: -9px; width: calc(100% + 18px); height: calc(100% + 18px); fill: none; transform: rotate(-90deg); pointer-events: none; }
+.touch-btn.action .ring circle { fill: none; stroke: #ffd23f; stroke-width: 7; stroke-linecap: butt; stroke-dasharray: 283; stroke-dashoffset: 283; }
+.touch-btn.jump { left: 0; bottom: 4px; width: var(--side); height: var(--side); }
+.touch-btn.drop { right: 0; top: 0; width: var(--side); height: var(--side); flex-direction: column; font-size: 12px; }
+.touch-btn.drop svg { width: 40%; height: 40%; }

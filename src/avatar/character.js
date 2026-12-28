@@ -1,6 +1,6 @@
 // The game's own default character, built procedurally on the same bone
 // names and bind positions as the shared Bloxity base rig
-// (static.bloxity.io/avatars/player.glb), so avatar/animator.js's
+// (static.bloxity.io/avatars/player.glb), so the game's
 // generated walk cycle (ArmL1/ArmR1/LegL1/LegR1/Spine1) drives it unchanged,
 // and it scales by the same RIG_HEIGHT. Pattern (rig + part sizing) ported
 // from Age-every-click's systems/defaultCharacter.js, trimmed to this game's
