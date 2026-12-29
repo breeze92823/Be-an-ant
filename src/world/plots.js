@@ -50,6 +50,17 @@ export class Plots {
     this.root.add(this.nests, this.eggs)
     this.plots = AREA.plots.map((plot, i) => this.makePlot(plot, i))
     this.nests.instanceMatrix.needsUpdate = true
+    this.active = true
+  }
+
+  // The yard is left or entered: hidden, and its solids out of the way.
+  setActive(on) {
+    this.active = on
+    this.root.visible = on
+    for (const p of this.plots) {
+      p.solid.setEnabled(on)
+      p.collider?.setEnabled(on)
+    }
   }
 
   makePlot(plot, i) {
@@ -78,8 +89,9 @@ export class Plots {
     this.root.add(mesh, decoMesh, sign)
     q.setFromEuler(e.set(0, plot.yaw, 0))
     this.nests.setMatrixAt(i, m4.compose(v.set(nest.x, 0.05, nest.z), q, s3.setScalar(1)))
-    addFixed(RAPIER.ColliderDesc.cylinder(0.5, 2.7), { x: nest.x, y: 0.5, z: nest.z })
+    const solid = addFixed(RAPIER.ColliderDesc.cylinder(0.5, 2.7), { x: nest.x, y: 0.5, z: nest.z })
     return {
+      solid,
       i, plot, mound, nest, deco: decoMesh, mesh, sign, canvas, texture, level: 0, info: null, decoId: '', portrait: null,
       gulp: 0, gulpPower: 0, grow: 0, from: 1, pops: [], shake: 0, eggPop: 1, collider: null, seed: i * 13 + 5,
     }
@@ -94,6 +106,7 @@ export class Plots {
     p.sign.visible = !!info
     if (!info) {
       this.setDeco(p, 'none')
+      this.setCrown(p, false)
       p.level = 0
       p.near?.dispose()
       p.far?.dispose()
@@ -104,6 +117,7 @@ export class Plots {
     } else {
       if (level !== p.level && !p.pops.length) this.build(p, level)
       this.setDeco(p, info.wear?.deco ?? 'none')
+      this.setCrown(p, !!info.feast)
       this.drawSign(p)
     }
     this.paintEggs(p)
@@ -123,7 +137,23 @@ export class Plots {
       for (let k = 0; k < 10; k++) pts.push(Math.cos((k / 10) * Math.PI * 2) * r * d, h * y, Math.sin((k / 10) * Math.PI * 2) * r * d)
     }
     p.collider = addFixed(RAPIER.ColliderDesc.convexHull(new Float32Array(pts)), { x: p.mound.x, y: 0, z: p.mound.z })
+    p.collider.setEnabled(this.active !== false)
     p.sign.position.set(p.mound.x, h + 5.6 + (level >= 25 ? 9.5 : level >= 20 ? 6.5 : level >= 15 ? 5.5 : level >= 10 ? 1.2 : 0), p.mound.z)
+  }
+
+  // Whoever brought the Royal Feast home has a great crown over the nest.
+  setCrown(p, on) {
+    if (!on) {
+      if (p.crown) p.crown.visible = false
+      return
+    }
+    if (!p.crown) {
+      p.crown = new Mesh((this.crownGeo ??= PLOT_DECO.crown()), this.material)
+      this.root.add(p.crown)
+    }
+    p.crown.visible = true
+    p.crown.position.set(p.mound.x, p.sign.position.y + 2.6, p.mound.z)
+    p.crown.scale.setScalar(1.25)
   }
 
   setDeco(p, id) {
@@ -235,6 +265,7 @@ export class Plots {
   }
 
   update(dt, t, camera) {
+    if (!this.active) return
     for (const p of this.plots) {
       if (p.info) {
         // Mound: gulp bounce and growth.
@@ -259,6 +290,7 @@ export class Plots {
           if (k >= 1) p.grow = 0
         }
         p.mesh.scale.set(sx, sy, sx)
+        if (p.crown?.visible) p.crown.rotation.y = t * 0.6
         if (p.pops.length) {
           let busy = false
           for (const pop of p.pops) {

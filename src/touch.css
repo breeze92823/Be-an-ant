@@ -95,3 +95,7 @@
 .touch-btn.jump { left: 0; bottom: 4px; width: var(--side); height: var(--side); }
 .touch-btn.drop { right: 0; top: 0; width: var(--side); height: var(--side); flex-direction: column; font-size: 12px; }
 .touch-btn.drop svg { width: 40%; height: 40%; }
+/* Something else close by: a small button of its own. */
+.touch-btn.more { left: 0; top: 0; width: var(--side); height: var(--side); flex-direction: column; font-size: 11px; }
+.touch-btn.more .face { display: flex; width: 56%; height: 50%; align-items: center; justify-content: center; }
+.touch-btn.more .face svg, .touch-btn.more .face img { width: 100%; height: 100%; object-fit: contain; }

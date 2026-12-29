@@ -163,6 +163,15 @@ const ADD = {
     const cap = paint(lathe([[1.35, 1.8], [1.3, 2.3], [0.7, 2.9], [0.14, 3], [0.12, 3.6], [0, 3.6]], 16), '#ff9f1a')
     return [at(merge([body, cap]), 0, h * 0.9 + 6.2, 0)]
   },
+  // Levels 26 to 50: no more room for ants, but every fifth one shows.
+  30: (L, rand) => Array.from({ length: 14 }, (_, i) => at(paint(stone(0.42, rand), '#ffd23f'), ...spot(L, (i / 14) * TAU + 0.2, 1.16))),
+  35: (L) => [0.9, 2.5, 3.7, 5.4].map((a, i) => at(crystal(2.8, ['#58ffd2', '#ff8fd0', '#8ee9ff', '#ffe27a'][i]), ...spot(L, a, 1.02), [0, a, 0])),
+  40: (L) => [0.6, 2, 3.4, 4.8].map((a) => at(merge([paint(cyl(0.1, 0.14, 3.2, 6), '#5b3a22').translate(0, 1.6, 0), at(paint(ico(0.62, 1), (x, y, z, nx, ny, nz, out) => out.set('#ffdf6b').multiplyScalar(1.7)), 0, 3.4, 0)]), ...spot(L, a, 1.2))),
+  45: (L) => [1.3, 3, 4.5, 5.9].map((a, i) => at(giantFlower(i % 2 ? 'white' : 'yellow', 0.42, 60 + i, true), ...spot(L, a, 1.14))),
+  50: (L) => {
+    const { r } = moundSize(L)
+    return Array.from({ length: 5 }, (_, i) => at(paint(tube(Array.from({ length: 7 }, (_, k) => ({ x: Math.sin((k / 6) * Math.PI - Math.PI / 2) * r * 0.24, y: Math.cos((k / 6) * Math.PI - Math.PI / 2) * 3.4, z: 0 })), () => 0.24, 6), '#ffc21a'), Math.sin(i * 1.257 + 0.63) * r * 1.2, 0, Math.cos(i * 1.257 + 0.63) * r * 1.2, [0, i * 1.257 + 0.63, 0]))
+  },
 }
 
 export function decorations(level, seed, only) {
@@ -172,7 +181,7 @@ export function decorations(level, seed, only) {
 const phone = () => seg(100) < 100
 export const buildMound = (level, seed, without = 0) => withDetail(phone() ? 0.23 : 1, () => makeMound(level, seed, without))
 // Across the garden, on phones: the hill and only what shapes its outline.
-const OUTLINE = new Set([5, 10, 12, 15, 18, 19, 20, 22, 25])
+const OUTLINE = new Set([5, 10, 12, 15, 18, 19, 20, 22, 25, 35, 40, 50])
 export const buildFarMound = (level, seed) => withDetail(0.16, () => makeMound(level, seed, 0, OUTLINE))
 function makeMound(level, seed, without, only = null) {
   const { r } = moundSize(level)

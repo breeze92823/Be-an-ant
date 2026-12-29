@@ -2,9 +2,12 @@
 // now (carry, hatch, help lift, look inside), and gives every action its reaction at once, before the server
 // has answered. No rules are decided here: game/sim.js (offline) or the server does that.
 import { AREA, COARSE_POINTER, NET } from './config.js'
-import { FOODS, GOLDEN, RARITY, REACH, TREAT } from './game/data.js'
+import { ANTS, FOODS, GOLDEN, ITEMS, LINK, RARITY, REACH, TALENTS, TREAT } from './game/data.js'
 import * as R from './game/rules.js'
-import { routeHome } from './game/route.js'
+import * as J from './game/journey.js'
+import { BURROW, burrowMouth, routeHome } from './game/route.js'
+import { here, ground } from './area.js'
+import { createJourney } from './journey.js'
 import { inputState } from './input.js'
 import { player, resetPlayer, setSpawn } from './player.js'
 import { addShake, pullBack, pushIn, setColony, syncYawToPlayer } from './camera.js'
@@ -17,6 +20,7 @@ import { COSMETICS } from './game/data.js'
 const NO_TEXT = {
   gone: 'Somebody was faster!', far: 'Too far away', hands: 'Your hands are full. Deliver first!', limit: 'The nest is full. Level it up!',
   max: 'That is the maximum!', video: 'That video did not count. Try again later', none: 'No spins left', busy: 'Your ants are busy. They will be back soon!', claimed: 'Already claimed', locked: 'Not yet!',
+  out: 'Your ants are out carrying. Wait until they are back', kept: 'It is locked or in the team', items: 'Some ingredients are missing', slots: 'The pot is busy', stack: 'That is the most it can last', room: 'Your ant room is full', unlike: 'Only three of a kind can fuse',
 }
 const CONFETTI = ['#ff4b5c', '#ffd23f', '#3d9bff', '#7be04a', '#ff7ac6', '#b06bff']
 const DIRT = ['#8d5a35', '#6b3d20', '#a5683a']
@@ -25,7 +29,8 @@ const LIFT_HOLD = 0.4
 
 export function createClient(o) {
   const { scene, camera, plots, foods, swarm, hud, fx, fly, audio, labels, arrow, life, treat, touch } = o
-  const views = new Map()
+  const views = new Map() // the players in this zone
+  const roster = new Map() // everybody in the room: id -> info
   const S = {
     id: null, plot: null, me: null, views, offset: 0, treatAt: 0, knobs: {}, link: null,
     pending: new Map(), // food id -> what was guessed (a lift the server has not confirmed)
@@ -35,6 +40,25 @@ export function createClient(o) {
   const mine = () => views.get(S.id)
   const send = (type, msg) => S.link?.send(type, msg)
   const quiet = (v) => (v ? Math.max(0, 1 - Math.hypot(v.state.x - player.position.x, v.state.z - player.position.z) / 55) : 1)
+
+  const yard = () => here.area.plots.length > 0
+  const talentText = (t) => `${TALENTS[t].name}: ${TALENTS[t].text}`
+  let time = 1 // slow motion
+  let slowFor = 0
+  let stop = 0
+  const journey = createJourney({
+    ...o, S, send, mine, serverNow, views,
+    enter: (m) => enterZone(m),
+    say: hud.say,
+    pose: () => sendPose(true),
+    slow: (sec) => (slowFor = sec),
+    freezeFrame: (sec) => (stop = Math.max(stop, sec)),
+    freeKg: () => freeKg(),
+    nameOf: (id) => esc(roster.get(id)?.name || 'An ant'),
+    talentText,
+    poorCard: (price, what) => poorCard(price, what),
+    teach: () => o.windows().teach(),
+  })
 
   // --- Views ---------------------------------------------------------------------------------------
   function addPlayer(info) {
@@ -46,9 +70,9 @@ export function createClient(o) {
     v.onPortrait = (c) => plots.setPortrait(info.plot, c)
     if (v.parts) plots.setPortrait(info.plot, v.parts.portrait)
     views.set(info.id, v)
-    for (const l of info.loads) v.colony.addLoad(loadView(l), { x: v.state.x, z: v.state.z })
-    for (const h of info.hauls) v.colony.addHaul(loadView(h.load), wayOf(h), { x: h.points[0], z: h.points[1] }, serverNow())
-    plots.set(info.plot, info)
+    for (const l of info.loads) v.colony.addLoad(loadView(l), { x: v.state.x, y: v.state.y, z: v.state.z })
+    for (const h of info.hauls) if (h.zone === here.area.id) v.colony.addHaul(loadView(h.load), wayOf(h), { x: h.points[0], z: h.points[1] }, serverNow())
+    if (info.id === S.id) S.away = info.hauls.filter((h) => h.zone !== here.area.id).map((h) => ({ ...h.load, end: h.at + 700 + (h.length / h.speed) * 1000 }))
     drawTag(v)
   }
   function removePlayer(id) {
@@ -56,10 +80,24 @@ export function createClient(o) {
     if (!v) return
     views.delete(id)
     labels.drop(v.tag)
-    plots.set(v.info.plot, null)
     v.dispose()
   }
-  const loadView = (l) => ({ id: l.id, type: l.type, kg: l.kg, golden: l.golden, value: l.value, ants: l.ants, radius: R.foodSize(l.type, l.kg) })
+  const loadView = (l) => ({ id: l.id, type: l.type, kg: l.kg, golden: l.golden, value: l.value, ants: l.ants, sp: l.sp, how: l.how, zone: l.zone, radius: R.foodSize(l.type, l.kg) })
+  // Everything of the zone the player has come to (also after a reconnect).
+  function enterZone(m) {
+    for (const id of [...views.keys()]) removePlayer(id)
+    S.pending.clear()
+    foods.clear()
+    journey.show(m)
+    for (const f of m.foods) foods.add(f, 9)
+    for (const p of m.here ?? m.players.filter((q) => q.zone === m.area)) {
+      roster.set(p.id, p)
+      addPlayer(p)
+    }
+    if (yard()) for (const p of roster.values()) plots.set(p.plot, p)
+    S.arrived++
+    refresh()
+  }
   const wayOf = ({ points, length, at, speed }) => ({ points, length, at, speed })
   function drawTag(v) {
     const value = v.colony.loads.reduce((n, l) => n + l.value, 0)
@@ -76,8 +114,9 @@ export function createClient(o) {
   function liftEffects(v, item) {
     const loud = quiet(v)
     v.hero.bump(-0.7)
-    fx.burst({ x: item.x, y: 0.3, z: item.z, n: 9 + item.size * 5, colors: [...DIRT, ...GRASS], shape: 'leaf', speed: 3 + item.size * 1.6, up: 5 + item.size, gravity: 16, size: 0.3 + item.size * 0.09, life: 0.8, spin: 7, spread: item.size * 0.7 })
-    fx.burst({ x: item.x, y: 0.2, z: item.z, n: 7, colors: ['#e8d3b0'], shape: 'puff', speed: 3 + item.size, up: 1.2, size: 0.8 + item.size * 0.35, life: 0.6, drag: 3, spread: item.size * 0.6 })
+    const y0 = ground(item.x, item.z)
+    fx.burst({ x: item.x, y: y0 + 0.3, z: item.z, n: 9 + item.size * 5, colors: [...DIRT, ...GRASS], shape: 'leaf', speed: 3 + item.size * 1.6, up: 5 + item.size, gravity: 16, size: 0.3 + item.size * 0.09, life: 0.8, spin: 7, spread: item.size * 0.7 })
+    fx.burst({ x: item.x, y: y0 + 0.2, z: item.z, n: 7, colors: ['#e8d3b0'], shape: 'puff', speed: 3 + item.size, up: 1.2, size: 0.8 + item.size * 0.35, life: 0.6, drag: 3, spread: item.size * 0.6 })
     audio.play('pop', { vol: 0.9 * loud, rate: 1.25 - Math.min(0.55, item.size * 0.11) })
     if (v.local) {
       pushIn(1)
@@ -85,9 +124,15 @@ export function createClient(o) {
       else if (FOODS[item.type].rarity !== 'common') audio.play('rare', { vol: 0.5, vary: 0 })
     }
   }
+  // Where food is handed over here: the player's mound, or the zone's Burrow.
+  function homeOf(v) {
+    if (yard()) return Object.assign(plots.plots[v.info.plot], { y: 0 })
+    const m = burrowMouth(here.area)
+    return { mound: { x: here.area.burrow.x + (m.x - here.area.burrow.x) * 0.6, z: here.area.burrow.z + (m.z - here.area.burrow.z) * 0.6 }, y: ground(m.x, m.z), level: 1, i: -1 }
+  }
   // Loads leave the ants, arc into the mound, and the mound gulps.
   function flyHome(v, loads, onAll, team = false) {
-    const p = plots.plots[v.info.plot]
+    const p = homeOf(v)
     let left = loads.length
     loads.forEach((l, i) => {
       const seen = v.colony.removeLoad(l.id)
@@ -95,11 +140,11 @@ export function createClient(o) {
         if (--left === 0) onAll?.()
         return
       }
-      foods.fly(seen, { x: p.mound.x, y: 1.2 + p.level * 0.12, z: p.mound.z }, () => {
+      foods.fly(seen, { x: p.mound.x, y: p.y + 1.2 + p.level * 0.12, z: p.mound.z }, () => {
         const loud = quiet(v)
-        plots.gulp(p.i, 0.3 + seen.radius * 0.18)
-        fx.burst({ x: p.mound.x, y: 1.6 + p.level * 0.1, z: p.mound.z, n: 12, colors: DIRT, shape: 'disc', speed: 5, up: 7, gravity: 20, size: 0.28, life: 0.8, spread: 1 })
-        fx.burst({ x: p.mound.x, y: 1.2, z: p.mound.z, n: 6, colors: ['#e8c9a0'], shape: 'puff', speed: 5, up: 2, size: 1.5, life: 0.6, drag: 3, spread: 1.6 })
+        if (yard()) plots.gulp(p.i, 0.3 + seen.radius * 0.18)
+        fx.burst({ x: p.mound.x, y: p.y + 1.6 + p.level * 0.1, z: p.mound.z, n: 12, colors: DIRT, shape: 'disc', speed: 5, up: 7, gravity: 20, size: 0.28, life: 0.8, spread: 1 })
+        fx.burst({ x: p.mound.x, y: p.y + 1.2, z: p.mound.z, n: 6, colors: ['#e8c9a0'], shape: 'puff', speed: 5, up: 2, size: 1.5, life: 0.6, drag: 3, spread: 1.6 })
         audio.play('gulp', { vol: 0.85 * loud, rate: 1.2 - Math.min(0.5, seen.radius * 0.1) })
         if (v.local) addShake((0.12 + seen.radius * 0.08) * loud)
         if (--left === 0) onAll?.()
@@ -115,9 +160,17 @@ export function createClient(o) {
     if (!fly.from(camera, x, y, z, amount, n)) hud.landCookies(amount)
   }
   function levelShow(v, level) {
+    const loud = quiet(v)
+    if (!yard()) {
+      // Far from home: the news, and a little shower where the player stands.
+      const s = v.state
+      audio.play('level', { vol: 0.9 * loud, vary: 0 })
+      fx.burst({ x: s.x, y: s.y + 3, z: s.z, n: 40, colors: CONFETTI, shape: 'paper', speed: 6, up: 12, gravity: 13, size: 0.42, life: 2, drag: 1.1, spin: 9 })
+      if (v.local) levelNews(level)
+      return
+    }
     const p = plots.plots[v.info.plot]
     plots.levelUp(p.i, level)
-    const loud = quiet(v)
     audio.play('level', { vol: 0.9 * loud, vary: 0 })
     for (let i = 0; i < 3; i++) {
       setTimeout(() => fx.burst({ x: p.mound.x + (i - 1) * 3, y: 3, z: p.mound.z + 1, n: 26, colors: CONFETTI, shape: 'paper', speed: 6, up: 13, gravity: 13, size: 0.42, life: 2, drag: 1.1, spin: 9 }), i * 170)
@@ -125,9 +178,10 @@ export function createClient(o) {
     if (v.local) {
       pullBack(2.4, 9)
       audio.duck(2)
-      hud.big(`Nest level ${level}!`, `Room for ${R.antLimit(level)} ants`)
+      levelNews(level)
     }
   }
+  const levelNews = (level) => hud.big(`Nest level ${level}!`, level <= 25 ? `Room for ${R.antLimit(level)} ants` : level === 35 ? 'Your ants now gather for 12 hours while you are away' : 'Your nest grows more splendid')
   plots.onPop = (p, mesh) => {
     const x = p.mound.x + mesh.position.x * Math.cos(p.plot.yaw) + mesh.position.z * Math.sin(p.plot.yaw)
     const z = p.mound.z - mesh.position.x * Math.sin(p.plot.yaw) + mesh.position.z * Math.cos(p.plot.yaw)
@@ -150,6 +204,30 @@ export function createClient(o) {
     if (m.cookies > 0) got.push(`+${short(m.cookies)} ${icon('cookie')}`)
     if (m.item) got.push(`${COSMETICS[m.item[0]].items[m.item[1]].name}!`)
     if (m.spins) got.push(`+${m.spins} spin`)
+    for (const [i, n] of Object.entries(m.items && typeof m.items === 'object' ? m.items : {})) got.push(`${n > 1 ? `${n}x ` : ''}${ITEMS[i].name}`)
+    if (m.items) hud.newItem('bag')
+    if (m.from === 'pick') {
+      audio.play('pop', { vol: 0.6, rate: 1.5 })
+      return hud.say(`+${got.join(' ')}`, 'good')
+    }
+    if (m.from === 'foe') {
+      if (m.guard && m.first) setTimeout(() => hud.big(m.gear ? 'Brass Gear!' : m.fuse ? 'Fuse!' : 'You got the key!', `The ${o.foeName(m.kind)} is beaten`), 500)
+      audio.play(m.first ? 'rare' : 'quest', { vol: 0.8, vary: 0 })
+      const h = mine()?.state
+      if (h) payOut(h.x, h.y + 3, h.z, m.cookies)
+      return hud.say(got.join(' '), 'gold')
+    }
+    if (m.from === 'fuse') {
+      audio.play('rare', { vol: 0.9, vary: 0 })
+      return hud.big(`${ANTS[m.ant.k].name} ${'\u2605'.repeat(m.ant.s)}`, 'Three became one, and stronger')
+    }
+    if (m.from === 'away') {
+      audio.play('level', { vol: 0.8, vary: 0 })
+      const h = mine()?.state
+      if (h) payOut(h.x, h.y + 3, h.z, m.cookies)
+      if (m.drinks) hud.big('Welcome back!', 'Free drinks are in your backpack')
+      return hud.say(`+${short(m.cookies)} ${icon('cookie')} gathered while you were away`, 'gold')
+    }
     const show = () => {
       audio.play(m.from === 'secret' ? 'secret' : m.item ? 'rare' : 'quest', { vol: 0.8, vary: 0 })
       if (m.item) hud.big(COSMETICS[m.item[0]].items[m.item[1]].name, 'New look unlocked')
@@ -173,7 +251,7 @@ export function createClient(o) {
       setTimeout(() => {
         audio.play('quest', { vol: 0.75, vary: 0 })
         hud.questDone()
-        hud.say(`Quest done! +${short(q.cookies)} ${icon('cookie')}`, 'good')
+        hud.say(`${q.side ? 'Side quest' : 'Quest'} done! +${short(q.cookies)} ${icon('cookie')}`, 'good')
         const h = mine()?.state
         if (h) fx.burst({ x: h.x, y: h.y + 2.4, z: h.z, n: 12, colors: CONFETTI, shape: 'paper', speed: 4, up: 8, gravity: 12, size: 0.35, life: 1.4, spin: 8 })
       }, 350 + i * 900)
@@ -189,14 +267,14 @@ export function createClient(o) {
       S.me = m.me
       S.knobs = m.knobs ?? {}
       S.treatAt = m.treatAt
-      S.pending.clear()
       S.plot = AREA.plots[m.plot]
-      for (const id of [...views.keys()]) removePlayer(id)
-      foods.clear()
-      for (const f of m.foods) foods.add(f, 9)
-      for (const p of m.players) addPlayer(p)
+      roster.clear()
+      for (let i = 0; i < AREA.plots.length; i++) plots.set(i, null)
+      for (const p of m.players) roster.set(p.id, p)
+      enterZone(m)
       if (!m.again) for (const p of m.players) if (p.id !== m.id) o.onHere?.(p)
       treat.set(m.treat)
+      journey.state.hearts = m.hearts
       const at = m.players.find((p) => p.id === m.id).at
       const home = R.fromPlot(S.plot, 0.5, AREA.plotSize / 2 - 4.5)
       setSpawn(home.x, home.z, S.plot.yaw)
@@ -207,20 +285,35 @@ export function createClient(o) {
       o.onKnobs(S.knobs)
       refresh()
       if (first) o.onReady?.()
-      S.arrived++
+      if (!m.again) o.welcomeBack?.(S.me)
     },
+    area: journey.on.area,
+    // Somebody comes into this zone, or leaves it for another.
+    here(p) {
+      roster.set(p.id, p)
+      if (p.id !== S.id && !views.has(p.id)) addPlayer(p)
+    },
+    away: ({ id }) => id !== S.id && removePlayer(id),
     join(p) {
-      if (p.id === S.id || views.has(p.id)) return
-      addPlayer(p)
+      if (p.id === S.id || roster.has(p.id)) return
+      roster.set(p.id, p)
+      plots.set(p.plot, p)
+      if (p.zone === here.area.id) addPlayer(p)
       hud.say(`${esc(p.name || 'An ant')} moved in`, '')
       o.onJoin?.(p)
     },
-    leave: ({ id }) => removePlayer(id),
+    leave({ id }) {
+      const p = roster.get(id)
+      roster.delete(id)
+      if (p) plots.set(p.plot, null)
+      removePlayer(id)
+    },
     info(p) {
+      roster.set(p.id, p)
+      plots.set(p.plot, p)
       const v = views.get(p.id)
       if (!v) return
       v.sync({ ...p, loads: v.info.loads, hauls: v.info.hauls })
-      plots.set(p.plot, p)
       drawTag(v)
     },
     pos({ p }) {
@@ -230,10 +323,10 @@ export function createClient(o) {
     food(f) {
       const it = foods.add(f, f.turned ? 9 : (serverNow() - f.at) / 1000)
       if (f.turned) {
-        fx.burst({ x: f.x, y: 1.5, z: f.z, n: 20, colors: ['#ffe27a', '#ffc21a'], shape: 'star', speed: 5, up: 8, gravity: 7, size: 0.6, life: 1.2, spin: 6, glow: 1.4 })
+        fx.burst({ x: f.x, y: it.y + 1.5, z: f.z, n: 20, colors: ['#ffe27a', '#ffc21a'], shape: 'star', speed: 5, up: 8, gravity: 7, size: 0.6, life: 1.2, spin: 6, glow: 1.4 })
         const d = Math.hypot(f.x - player.position.x, f.z - player.position.z)
         audio.play('golden', { vol: Math.max(0.15, 0.8 - d / 110), vary: 0 })
-        if (R.antsFor(f.kg, R.strength(S.me)) <= 1 + S.me.ants) hud.say(`Golden ${FOODS[f.type].name.toLowerCase()}! Worth ${GOLDEN.value}x`, 'gold')
+        if (f.kg <= R.power(S.me)) hud.say(`Golden ${FOODS[f.type].name.toLowerCase()}! Worth ${GOLDEN.value}x`, 'gold')
       } else it.announce = true
     },
     gone: ({ id }) => foods.remove(id),
@@ -246,7 +339,7 @@ export function createClient(o) {
       const it = foods.remove(load.id)
       if (v.colony.loads.some((l) => l.id === load.id)) return
       const view = loadView(load)
-      v.colony.addLoad(view, { x, z, r: it?.r ?? 0 })
+      v.colony.addLoad(view, { x, y: ground(x, z), z, r: it?.r ?? 0 })
       drawTag(v)
       liftEffects(v, { x, z, size: view.radius, type: load.type, golden: load.golden })
     },
@@ -274,13 +367,24 @@ export function createClient(o) {
       foods.add(food, 9)
       if (!v) return
       drawTag(v)
-      fx.burst({ x: food.x, y: 0.2, z: food.z, n: 8, colors: ['#e8d3b0'], shape: 'puff', speed: 4, up: 1.5, size: 1.1, life: 0.55, drag: 3, spread: l?.radius ?? 1 })
+      fx.burst({ x: food.x, y: ground(food.x, food.z) + 0.2, z: food.z, n: 8, colors: ['#e8d3b0'], shape: 'puff', speed: 4, up: 1.5, size: 1.1, life: 0.55, drag: 3, spread: l?.radius ?? 1 })
       audio.play('drop', { vol: 0.7 * quiet(v), rate: 1.2 - Math.min(0.5, (l?.radius ?? 1) * 0.1) })
       if (v.local) refresh()
     },
-    deliver({ id, loads, levels, level, xp, team }) {
+    deliver({ id, loads, levels, level, xp, team, zone }) {
+      const r = roster.get(id)
+      if (r) Object.assign(r, { level, xp })
       const v = views.get(id)
-      if (!v) return
+      if (!v) return r && plots.set(r.plot, r)
+      if (zone !== here.area.id) {
+        // One of the player's teams arrived in a zone they have left.
+        S.away = (S.away ?? []).filter((l) => !loads.some((x) => x.id === l.id))
+        Object.assign(v.info, { level, xp })
+        if (v.pay) hud.landCookies(v.pay)
+        v.pay = 0
+        if (levels > 0) levelShow(v, level)
+        return refresh()
+      }
       const flown = team ? null : v.flown
       if (!team) v.flown = null
       const after = () => {
@@ -289,9 +393,9 @@ export function createClient(o) {
         if (levels > 0) levelShow(v, level)
         else plots.set(v.info.plot, v.info)
         if (v.local && v.pay) {
-          const p = plots.plots[v.info.plot]
-          fly.from(camera, p.mound.x, 2.5, p.mound.z, v.pay, Math.min(14, 3 + Math.floor(Math.log2(v.pay + 1)))) || hud.landCookies(v.pay)
-          fx.burst({ x: p.mound.x, y: 2.5, z: p.mound.z, n: Math.min(22, 6 + Math.log2(v.pay) * 1.4), colors: ['#ffd84a', '#ffb52e'], shape: 'disc', speed: 6, up: 10, gravity: 20, size: 0.32, life: 0.9 })
+          const p = homeOf(v)
+          fly.from(camera, p.mound.x, p.y + 2.5, p.mound.z, v.pay, Math.min(14, 3 + Math.floor(Math.log2(v.pay + 1)))) || hud.landCookies(v.pay)
+          fx.burst({ x: p.mound.x, y: p.y + 2.5, z: p.mound.z, n: Math.min(22, 6 + Math.log2(v.pay) * 1.4), colors: ['#ffd84a', '#ffb52e'], shape: 'disc', speed: 6, up: 10, gravity: 20, size: 0.32, life: 0.9 })
           v.pay = 0
         }
       }
@@ -311,12 +415,14 @@ export function createClient(o) {
           hud.big(`+${short(m.cookies)}`, 'Team Lift!')
         } else v.pay = (v.pay ?? 0) + m.cookies
         // Out of sight of the nest the player still hears about it.
-        const p = plots.plots[v.info.plot]
-        if (m.team && Math.hypot(p.mound.x - v.state.x, p.mound.z - v.state.z) > 26) hud.say(`${FOODS[m.type].name} is home! +${short(m.cookies)} ${icon('cookie')}`, 'good')
+        const p = homeOf(v)
+        if (m.harvest) hud.say(`Fresh Harvest, double! +${short(m.cookies)} ${icon('cookie')}`, 'gold')
+        else if (m.team && Math.hypot(p.mound.x - v.state.x, p.mound.z - v.state.z) > 26) hud.say(`${FOODS[m.type].name} is home! +${short(m.cookies)} ${icon('cookie')}`, 'good')
       }
       if (m.treat && m.levels) levelShow(v, v.info.level + m.levels)
-      for (const f of m.found) setTimeout(() => hud.big(FOODS[f].name, 'New food for the Index!', 'found'), 900)
+      for (const f of m.found) if (f !== 'feast') setTimeout(() => hud.big(FOODS[f].name, 'New food for the Index!', 'found'), 900)
       questsDone(m.quests)
+      if (m.found.includes('feast') || m.type === 'feast') feastShow()
       if (m.double) o.onBigDelivery?.(m.cookies)
     },
     me(p) {
@@ -324,8 +430,11 @@ export function createClient(o) {
       const v = mine()
       if (v) {
         v.info.ants = p.ants
-        v.colony.setCount(p.ants, 100)
+        v.info.team = J.teamOf(p).map((a) => [a.u, a.k, a.s])
+        v.colony.setCrew(p.ants, v.info.team, 100)
       }
+      S.fxAt = performance.now()
+      journey.refreshSigns()
       refresh()
     },
     hatch({ id, ants }) {
@@ -339,7 +448,8 @@ export function createClient(o) {
         if (ants >= R.antLimit(100)) hud.big('100 ants!', 'The biggest colony there is')
       }
     },
-    no({ what, why, need, id }) {
+    ...Object.fromEntries(['found', 'gate', 'foes', 'strike', 'foe', 'hit', 'ko', 'hearts', 'spot', 'hatched', 'eggs', 'drank', 'brewing', 'brewed'].map((k) => [k, journey.on[k]])),
+    no({ what, why, need, id, ants, have }) {
       if (what === 'lift') {
         // Take the guess back.
         const g = S.pending.get(id)
@@ -352,15 +462,18 @@ export function createClient(o) {
         if (why === 'fast') return
       }
       if (what === 'video') o.onVideoRefused?.()
+      if (what === 'travel' || what === 'gate') journey.refused()
+      if (why === 'far' && what === 'travel') return
       audio.play('no', { vol: 0.6 })
       if (why === 'cookies') hud.say(`${short(need)} more ${icon('cookie')} needed`, 'bad')
-      else if (why === 'heavy') hud.say(`Too heavy! ${need} more ant${need > 1 ? 's' : ''} needed`, 'bad')
+      else if (why === 'heavy') hud.say(heavyText(need, ants), 'bad')
+      else if (what === 'team' && why === 'ants') hud.say(`Needs ${need} ants, you have ${have}`, 'bad')
       else if (why !== 'stale' && NO_TEXT[why]) hud.say(NO_TEXT[why], 'bad')
       refresh()
     },
     bought(m) {
       audio.play('buy', { vol: 0.8, vary: 0 })
-      const name = m.slot ? COSMETICS[m.slot].items[m.id].name : { strength: `Ants lift ${R.strength(S.me) + 1} kg each!`, speed: 'Faster colony!', loads: 'One more team at once!' }[m.id]
+      const name = m.id === 'slot' ? 'One more pot!' : m.id === 'starter' ? 'Starter Chest opened!' : m.slot && COSMETICS[m.slot] ? COSMETICS[m.slot].items[m.id].name : { strength: `Ants lift ${R.strength(S.me) + 1} kg each!`, speed: 'Faster colony!', loads: 'One more team at once!' }[m.id]
       hud.say(name, 'good')
       mine()?.hero.bump(0.6)
     },
@@ -368,6 +481,10 @@ export function createClient(o) {
     secret() {},
     treat(m) {
       S.treatAt = m.at ?? S.treatAt
+      if (!yard()) {
+        treat.set(m.what === 'done' || m.what === 'gone' ? null : m)
+        return
+      }
       if (m.what === 'done') {
         const { x, z } = treat
         fx.burst({ x, y: 6, z, n: 60, colors: ['#ffd84a', '#ffb52e', ...CONFETTI], shape: 'disc', speed: 13, up: 14, gravity: 18, size: 0.55, life: 1.5, spread: 4 })
@@ -384,13 +501,14 @@ export function createClient(o) {
           hud.say('A giant treat is falling! Lift it together', 'gold')
         } else if (m.what === 'lift') audio.play('strain', { vol: 0.8 })
       }
-      for (const v of views.values()) v.helping = m.what === 'team' || m.what === 'lift' ? m.team.find((x) => x.id === v.id)?.ants ?? 0 : 0
+      for (const v of views.values()) v.helping = m.what === 'team' || m.what === 'lift' ? m.team.find((x) => x.id === v.id)?.kg ?? 0 : 0
       refresh()
     },
     emote: ({ id, emote }) => o.onEmote?.(views.get(id), emote),
     snap(m) {
       resetPlayer({ x: m.x, y: Math.max(0.05, m.y), z: m.z }, m.yaw ?? player.facing)
       if (m.home) syncYawToPlayer()
+      if (m.up) journey.on.awake()
     },
     knobs(k) {
       S.knobs = k
@@ -399,25 +517,75 @@ export function createClient(o) {
     },
   }
 
-  function freeAnts() {
+  // Who has nothing to do, as the server counts it.
+  function freeCrew() {
     const v = mine()
-    if (!v || !S.me) return 0
-    return 1 + S.me.ants - [...v.colony.carried()].reduce((n, l) => n + l.ants, 0) - (v.helping ?? 0)
+    if (!v || !S.me || v.helping) return { self: 0, plain: 0, sp: [] }
+    const out = [...v.colony.carried(), ...(S.away ?? [])]
+    const busy = new Set(out.flatMap((l) => l.sp))
+    return { self: v.colony.loads.length ? 0 : 1, plain: Math.max(0, R.plainAnts(S.me) - out.reduce((n, l) => n + l.ants, 0)), sp: J.teamOf(S.me).filter((a) => !busy.has(a.u)).map((a) => ({ u: a.u, lift: R.antLift(a) })) }
+  }
+  function freeKg() {
+    if (!S.me) return 0
+    const c = freeCrew()
+    return (c.self + c.plain + c.sp.reduce((n, a) => n + a.lift, 0)) * R.antKg(S.me)
   }
   // Who would take this piece now, as the server will decide it too.
-  function planFor(need) {
+  function planFor(it) {
     const v = mine()
-    return R.liftPlan(S.me, { need, free: freeAnts(), carrying: v.colony.loads.length > 0, busy: v.helping > 0, teams: v.colony.hauls.length })
+    return R.liftPlan(S.me, { kg: it.kg, crew: freeCrew(), carrying: v.colony.loads.length > 0, teams: v.colony.hauls.length + (S.away?.length ?? 0), home: yard() || S.me.burrows.includes(here.area.id), homeOnly: FOODS[it.type].homeOnly })
+  }
+  const heavyText = (need, ants) => (ants <= 3 ? `Too heavy! ${ants} more ant${ants > 1 ? 's' : ''} needed` : `Too heavy! ${kg(need)} kg more needed`)
+
+  // --- Not enough food: a small card instead of a dead button ---
+  let cardAt = -1e9
+  let cardWant = null
+  function poorCard(price, what = 'ant') {
+    const t = performance.now()
+    const asked = t - cardAt > 700
+    if (!asked) return
+    cardAt = t
+    cardWant = { price, what }
+    audio.play('no', { vol: 0.4 })
+    const full = what === 'ant' && S.me.ants >= R.antLimit(S.me.level)
+    hud.card(full
+      ? { icon: 'nest', title: `Nest level ${S.me.level + 1} needed`, part: S.me.xp / R.xpNeed(S.me.level), text: `${short(S.me.xp)} / ${short(R.xpNeed(S.me.level))} XP`, go: 'Find food' }
+      : { icon: what === 'egg' ? 'egg' : 'ant', title: `Need ${short(price - S.me.cookies)} more Cookies`, part: S.me.cookies / price, text: `${short(S.me.cookies)} / ${short(price)}`, go: 'Find food' }, () => {
+      S.want = { until: performance.now() + 25000, food: true }
+      hud.closeCard()
+    })
+  }
+  function feastShow() {
+    hud.big('The Royal Feast!', 'You brought it all the way home')
+    audio.play('mythic', { vol: 1, vary: 0 })
+    audio.duck(6)
+    const p = plots.plots[mine().info.plot]
+    for (let i = 0; i < 14; i++) setTimeout(() => {
+      const a = i * 1.7
+      fx.burst({ x: p.mound.x + Math.cos(a) * 9, y: 8 + (i % 3) * 4, z: p.mound.z + Math.sin(a) * 9, n: 34, colors: [...CONFETTI, '#ffffff'], shape: i % 2 ? 'star' : 'paper', speed: 10, up: 9, gravity: 8, size: 0.65, life: 2.2, spin: 6, glow: i % 2 ? 1.6 : 0 })
+      audio.play('pop', { vol: 0.5, rate: 0.7 + Math.random() * 0.6 })
+    }, 300 + i * 330)
   }
   function refresh() {
     if (!S.me) return
-    hud.set(S.me, Math.max(0, freeAnts()))
+    S.away = (S.away ?? []).filter((l) => l.end > serverNow() - 3000)
+    hud.set(S.me, freeKg(), serverNow())
+    // The hatching card goes when it is no longer true.
+    if (cardWant && S.me.cookies >= cardWant.price && (cardWant.what !== 'ant' || S.me.ants < R.antLimit(S.me.level))) {
+      hud.closeCard()
+      cardWant = null
+      S.want = null
+      audio.play('call', { vol: 0.5, vary: 0 })
+      if (yard()) plots.gulp(mine().info.plot, 0.8)
+      hud.say('Enough Cookies: come and hatch!', 'gold')
+    }
     o.windows().draw()
     const dayReady = S.me.daily.claimed.length < S.me.daily.day
     hud.badge('gift', dayReady || S.me.spin.spins > 0)
-    hud.badge('index', Object.values(S.me.index).some((e) => !e.c))
+    hud.badge('index', Object.values(S.me.index).some((e) => !e.c) || J.pagesOf(S.me).some((x) => x.have >= x.need && !S.me.pages.includes(x.id)))
     touch.setDrop((mine()?.colony.loads.length ?? 0) > 0)
-    const v = mine()
+    const ready = S.me.tasks.list.some((q) => !q.got && q.have >= q.n) || (!S.me.tasks.got && S.me.tasks.line.length && S.me.tasks.line.every((q) => q.have >= q.n))
+    hud.badge('quests', ready)
   }
 
   // --- What can be done here -------------------------------------------------------------------------------------
@@ -431,16 +599,20 @@ export function createClient(o) {
   let spent = false // must be let go before the next one
   let holdKey = ''
   let strainAt = 0
+  let tapped = 0
+  let current = null // the action held right now
 
+  let second = null // what else is close: gets the small button
   function findAction() {
     const p = player.position
     const now = serverNow()
     const v = mine()
     if (!v) return null
+    const list = []
     // The Team Lift.
     if (treat.isDown(now) && Math.hypot(treat.x - p.x, treat.z - p.z) < TREAT.size + 3.5) {
       const joined = v.helping > 0
-      return { key: `treat:${joined}`, kind: 'treat', title: 'TEAM LIFT', sub: joined ? 'Let go' : 'Help lift', short: joined ? 'Let go' : 'Help lift', iconHtml: ICON.treat, time: 0.25, x: treat.x + (p.x - treat.x) * 0.55, y: 3.2, z: treat.z + (p.z - treat.z) * 0.55 }
+      list.push({ d: -9, key: `treat:${joined}`, kind: 'treat', title: 'TEAM LIFT', sub: joined ? 'Let go' : 'Help lift', short: joined ? 'Let go' : 'Help lift', iconHtml: ICON.treat, time: 0.25, x: treat.x + (p.x - treat.x) * 0.55, y: 3.2, z: treat.z + (p.z - treat.z) * 0.55 })
     }
     let best = null
     let bestD = Infinity
@@ -449,46 +621,56 @@ export function createClient(o) {
       const dx = it.x - p.x
       const dz = it.z - p.z
       const edge = Math.hypot(dx, dz) - it.size
-      if (edge > REACH.lift - 1) continue
+      if (edge > REACH.lift - 1 || Math.abs(it.y - p.y) > 4) continue
       // What is in front wins, and what can be lifted wins over what can not.
       const ahead = (dx * Math.sin(player.facing) + dz * Math.cos(player.facing)) / (Math.hypot(dx, dz) || 1)
-      const need = R.antsFor(it.kg, R.strength(S.me))
-      const d = edge - ahead * 1.3 + (planFor(need).how ? 0 : 1.2)
+      const plan = planFor(it)
+      const d = edge - ahead * 1.3 + (plan.how ? 0 : 1.2)
       if (d < bestD) {
         bestD = d
-        best = { it, need }
+        best = { it, plan }
       }
     }
-    const nest = plots.plots[v.info.plot].nest
-    const dn = Math.hypot(nest.x - p.x, nest.z - p.z)
-    if (dn < 5.4 && (!best || dn - 2.6 < bestD + 1.2)) {
-      const full = S.me.ants >= R.antLimit(S.me.level)
-      const cost = R.antCost(S.me.ants)
-      const poor = S.me.cookies < cost
-      const max = full && S.me.level >= 25
-      return {
-        key: 'nest', kind: 'nest', title: max ? 'Colony is full' : full ? 'Nest is full' : `${short(cost)}${icon('cookie')}`, sub: max ? '100 ants!' : full ? `Reach level ${S.me.level + 1}` : poor ? `${short(cost - S.me.cookies)} more needed` : 'Hatch Ant',
-        short: full ? 'Full' : 'Hatch', bad: full || poor, iconHtml: ICON.egg, time: 0.42, again: true, x: nest.x, y: 1.7, z: nest.z,
+    if (yard()) {
+      const nest = plots.plots[v.info.plot].nest
+      const dn = Math.hypot(nest.x - p.x, nest.z - p.z)
+      if (dn < 5.4) {
+        const full = S.me.ants >= R.antLimit(S.me.level)
+        const cost = R.antCost(S.me.ants)
+        const poor = S.me.cookies < cost
+        const max = full && S.me.ants >= 100
+        list.push({
+          d: dn - 3.8, key: 'nest', kind: 'nest', title: max ? 'Colony is full' : full ? 'Nest is full' : `${short(cost)}${icon('cookie')}`, sub: max ? '100 ants!' : full ? `Reach level ${S.me.level + 1}` : poor ? `${short(cost - S.me.cookies)} more needed` : 'Hatch Ant',
+          short: full ? 'Full' : poor ? 'Need more' : 'Hatch', bad: full || poor, max, iconHtml: ICON.egg, time: 0.42, again: true, x: nest.x, y: 1.7, z: nest.z,
+        })
       }
     }
     if (best) {
-      const { it, need } = best
-      const plan = planFor(need)
+      const { it, plan } = best
       const heavy = plan.why === 'heavy'
       const wait = !plan.how && !heavy ? plan.why : null // 'hands' or 'busy'
-      const more = plan.need
       const f = FOODS[it.type]
-      return {
-        key: `food:${it.id}`, kind: 'food', it, need: more, lifters: need, how: plan.how, heavy, wait,
-        title: `${it.golden ? 'Golden ' : ''}${f.name}`.toUpperCase(), sub: wait === 'hands' ? 'Deliver first' : wait ? 'Ants are busy' : heavy ? `${more} more ant${more > 1 ? 's' : ''}` : plan.how === 'team' ? 'Send home' : 'Carry', short: wait === 'hands' ? 'Full' : wait ? 'Busy' : heavy ? `+${more} ants` : plan.how === 'team' ? 'Send' : 'Carry',
-        bad: !plan.how, iconHtml: `<img src="${foodPicture(it.type)}" alt="">`, time: LIFT_HOLD + Math.min(0.7, it.kg / 700), x: it.x, y: it.size * 0.8, z: it.z,
-      }
+      const more = heavy ? (plan.ants <= 3 ? `${plan.ants} more ant${plan.ants > 1 ? 's' : ''}` : `${kg(plan.need)} kg more`) : ''
+      list.push({
+        d: bestD, key: `food:${it.id}`, kind: 'food', it, plan, need: plan.need, more: plan.ants, how: plan.how, heavy, wait,
+        title: `${it.golden ? 'Golden ' : ''}${f.name}`.toUpperCase(), sub: wait === 'hands' ? 'Deliver first' : wait ? 'Ants are busy' : heavy ? more : plan.how === 'team' ? 'Send home' : 'Carry', short: wait === 'hands' ? 'Full' : wait ? 'Busy' : heavy ? 'Too heavy' : plan.how === 'team' ? 'Send' : 'Carry',
+        bad: !plan.how, iconHtml: `<img src="${foodPicture(it.type)}" alt="">`, time: LIFT_HOLD + Math.min(0.7, it.kg / 3000), x: it.x, y: it.y + it.size * 0.8, z: it.z,
+      })
     }
-    for (const s of AREA.secrets) {
-      if (S.me.secrets.includes(`${AREA.id}:${s.id}`) || Math.hypot(s.x - p.x, s.z - p.z) > REACH.secret) continue
-      return { key: `secret:${s.id}`, kind: 'secret', id: s.id, title: '???', sub: 'Look inside', short: 'Look', iconHtml: ICON.secret, time: 0.7, x: s.x, y: 1.6, z: s.z }
+    for (const s of here.area.secrets) {
+      const d = Math.hypot(s.x - p.x, s.z - p.z)
+      if (S.me.secrets.includes(`${here.area.id}:${s.id}`) || d > REACH.secret) continue
+      list.push({ d: d - 2, key: `secret:${s.id}`, kind: 'secret', id: s.id, title: '???', sub: 'Look inside', short: 'Look', iconHtml: ICON.secret, time: 0.7, x: s.x, y: ground(s.x, s.z) + 1.6, z: s.z })
     }
-    return null
+    journey.actions(list)
+    if (!list.length) {
+      second = null
+      return null
+    }
+    // The nearest wins; what is held stays until something is clearly nearer.
+    list.sort((a, b) => a.d - (a.key === holdKey ? 0.8 : 0) - (b.d - (b.key === holdKey ? 0.8 : 0)))
+    second = list.find((x, i) => i > 0 && !x.bad && x.kind !== list[0].kind && x.kind !== 'food') ?? null
+    return list[0]
   }
 
   function perform(a) {
@@ -500,21 +682,21 @@ export function createClient(o) {
       // Guess that it works: up it goes, the server confirms or takes it back.
       const it = foods.remove(a.it.id)
       if (!it) return
-      const load = { id: it.id, type: it.type, kg: it.kg, golden: it.golden, value: R.foodValue(it.type, it.kg, it.golden), ants: R.antsFor(it.kg, R.strength(S.me)), radius: it.size }
-      S.pending.set(it.id, { id: it.id, type: it.type, kg: it.kg, x: it.x, z: it.z, r: it.r, g: it.golden ? 1 : 0 })
+      const load = { id: it.id, type: it.type, kg: it.kg, golden: it.golden, value: R.foodValue(it.type, it.kg, it.golden), how: a.how, ants: a.plan.crew.plain, sp: a.plan.crew.sp, zone: here.area.id, radius: it.size }
+      S.pending.set(it.id, { id: it.id, type: it.type, kg: it.kg, x: it.x, z: it.z, r: it.r, g: it.golden })
       if (a.how === 'team') {
-        const way = routeHome(AREA, v.info.plot, it.x, it.z, R.moundRadius(S.me.level))
+        const way = yard() ? routeHome(AREA, v.info.plot, it.x, it.z, R.moundRadius(S.me.level)) : routeHome(here.area, BURROW, it.x, it.z, 2)
         v.colony.addHaul(load, { ...way, at: serverNow(), speed: R.haulSpeed(S.me, S.knobs) }, it, serverNow())
         if (S.me.stats.delivered < 4) hud.say('Your ants take it home. Find more food!', 'good')
-      } else v.colony.addLoad(load, { x: it.x, z: it.z, r: it.r })
+      } else v.colony.addLoad(load, { x: it.x, y: it.y, z: it.z, r: it.r })
       drawTag(v)
       liftEffects(v, it)
       send('lift', { id: it.id })
       refresh()
     } else if (a.kind === 'nest') {
       if (a.bad) {
-        audio.play('no', { vol: 0.5 })
-        return hud.say(S.me.ants >= R.antLimit(S.me.level) ? NO_TEXT.limit : `${short(R.antCost(S.me.ants) - S.me.cookies)} more ${icon('cookie')} needed`, 'bad')
+        if (a.max) return hud.say('100 ants: the biggest colony there is!', 'gold')
+        return poorCard(R.antCost(S.me.ants), 'ant')
       }
       plots.shakeEgg(v.info.plot, 0.3)
       send('hatch')
@@ -523,6 +705,7 @@ export function createClient(o) {
       v.hero.bump(-0.5)
       audio.play('pop', { vol: 0.6 })
     } else if (a.kind === 'secret') send('secret', { id: a.id })
+    else journey.perform(a)
   }
 
   function updateAction(dt, t) {
@@ -540,6 +723,9 @@ export function createClient(o) {
       prompt.el.classList.toggle('bad', !!a.bad)
     }
     touch.setAction(a ? { label: a.short, icon: a.iconHtml, tone: a.bad ? 'bad' : '' } : null)
+    touch.setSecond(a && second ? { label: second.short, icon: second.iconHtml } : null)
+    hud.second(a && second ? second.sub : '')
+    current = null
 
     if (!inputState.action || !a) spent = spent && inputState.action
     if (!a || a.key !== holdKey) {
@@ -547,21 +733,25 @@ export function createClient(o) {
       holdKey = a?.key ?? ''
     }
     const holding = !!a && inputState.action && !spent
+    // A short tap at an egg shows its odds; holding hatches.
+    if (!inputState.action && tapped > 0 && tapped < 0.32 && a?.kind === 'egg') o.windows().show('egg')
+    tapped = holding ? tapped + dt : 0
     v.colony.rush = null
     v.hero.strain += ((holding && a.kind === 'food' ? 1 : v.helping ? 0.6 : 0) - v.hero.strain) * Math.min(1, dt * 12)
     let k = 0
     if (holding) {
+      current = a
       hold += dt
       k = Math.min(1, hold / a.time)
       if (a.kind === 'food' && !a.wait) {
         // One place in the ring is the player's, unless a team does it alone.
-        const need = Math.min(a.lifters, freeAnts()) + (a.how === 'team' ? 1 : 0)
+        const need = a.plan.crew ? a.plan.crew.plain + a.plan.crew.sp.length : 100
         v.colony.rush = { x: a.it.x, z: a.it.z, radius: a.it.size, ants: need }
         a.it.shake = a.heavy ? 0.45 + 0.3 * Math.sin(t * 13) : 0.2 + k
         if (t - strainAt > 0.24) {
           strainAt = t
           audio.play('strain', { vol: 0.28 + k * 0.3, rate: 0.9 + k * 0.5 })
-          fx.burst({ x: a.it.x, y: 0.15, z: a.it.z, n: 3, colors: ['#d9c19a'], shape: 'puff', speed: 2.5, up: 1, size: 0.7, life: 0.4, drag: 3, spread: a.it.size })
+          fx.burst({ x: a.it.x, y: a.it.y + 0.15, z: a.it.z, n: 3, colors: ['#d9c19a'], shape: 'puff', speed: 2.5, up: 1, size: 0.7, life: 0.4, drag: 3, spread: a.it.size })
         }
         if (a.heavy) {
           // They try, and they show how many are missing.
@@ -570,7 +760,7 @@ export function createClient(o) {
             spent = true
             hold = 0
             audio.play('no', { vol: 0.6 })
-            hud.say(`Too heavy! ${a.need} more ant${a.need > 1 ? 's' : ''} needed`, 'bad')
+            hud.say(heavyText(a.need, a.more), 'bad')
             const l = foodLabels.get(a.it.id)
             if (l) l.shake = 1
             v.hero.bump(0.5)
@@ -586,7 +776,7 @@ export function createClient(o) {
     } else hold = 0
     pRing.style.strokeDashoffset = `${185.4 * (1 - k)}`
     touch.setProgress(k)
-    if (v.helping && (treat.isDown(serverNow()) || treat.info?.liftAt)) v.colony.rush = { x: treat.x, z: treat.z, radius: TREAT.size * 0.8, ants: v.helping }
+    if (v.helping && (treat.isDown(serverNow()) || treat.info?.liftAt)) v.colony.rush = { x: treat.x, z: treat.z, radius: TREAT.size * 0.8, ants: 100 }
   }
   // With nothing in reach the head turns to the nearest food.
   function lookAround() {
@@ -599,11 +789,11 @@ export function createClient(o) {
         best = it
       }
     }
-    return best ? { x: best.x, y: 0.6, z: best.z } : null
+    return best ? { x: best.x, y: best.y + 0.6, z: best.z } : null
   }
 
   // --- Food labels: the nearest six ------------------------------------------------------------------------------------
-  const pool = Array.from({ length: COARSE_POINTER ? 5 : 6 }, () => Object.assign(labels.make('food', `<div class="name"></div><div class="kg">${icon('weight')}<span></span></div>`), { near: 13, far: 34, id: 0 }))
+  const pool = Array.from({ length: COARSE_POINTER ? 5 : 6 }, () => Object.assign(labels.make('food', `<div class="name"></div><div class="kg">${icon('weight')}<span></span></div>`), { near: 13, far: 34, id: 0, rank: 0 }))
   const foodLabels = new Map()
   let labelAt = 0
   function updateFoodLabels(t, dt) {
@@ -624,7 +814,7 @@ export function createClient(o) {
       l.id = 0
       l.on = false
     }
-    const can = freeAnts()
+    const can = freeKg()
     for (const [, it] of near) {
       let l = foodLabels.get(it.id)
       if (!l) {
@@ -637,9 +827,9 @@ export function createClient(o) {
         l.el.querySelector('.kg span').textContent = `${kg(it.kg)} kg`
         l.el.classList.toggle('gold', it.golden)
       }
-      l.el.classList.toggle('heavy', R.antsFor(it.kg, R.strength(S.me)) > can)
+      l.el.classList.toggle('heavy', it.kg > can + 1e-6)
       l.x = it.x
-      l.y = it.size * 1.75 + 0.75
+      l.y = it.y + it.size * 1.75 + 0.75
       l.z = it.z
       l.on = true
     }
@@ -660,9 +850,10 @@ export function createClient(o) {
     })
     const i = treat.info
     tLabel.on = !!i && now >= i.landAt
+    if (!yard()) tLabel.on = false
     if (!tLabel.on) return
     let force = 0
-    for (const m of i.team) force += m.ants * (views.get(m.id)?.info.str ?? 5)
+    for (const m of i.team) force += m.kg
     const need = treat.weight(now)
     const html = i.liftAt ? 'Heave!' : `Team Lift ${kg(Math.min(force, need))} / ${kg(need)} kg`
     if (tText.last !== html) tText.textContent = tText.last = html
@@ -679,17 +870,31 @@ export function createClient(o) {
 
   // --- Where the arrow points ------------------------------------------------------------------------------------------------
   let hint = ''
+  let glow = null
   function guideTarget() {
     const v = mine()
     const me = S.me
     hint = ''
+    glow = null
     const first = me.stats.delivered === 0
-    if (v.colony.loads.length) {
+    const l = v.colony.loads[0]
+    if (l) {
       if (first) hint = 'Carry it home'
-      return plots.plots[v.info.plot].mound
+      if (FOODS[l.type].homeOnly) {
+        hint = 'Carry the feast home, through the house and the garden'
+        return yard() ? plots.plots[v.info.plot].mound : journey.lead({ zone: 'garden', x: 0, z: 0 })
+      }
+      return homeOf(v).mound
+    }
+    // Asked for: 'Find food' on a card, or 'Show me' on a quest.
+    if (S.want && performance.now() < S.want.until) {
+      const to = S.want.food ? journey.findFood() : journey.lead(S.want.spot)
+      if (to?.id) glow = to
+      if (to && Math.hypot(to.x - v.state.x, to.z - v.state.z) < 3 && !S.want.food) S.want = null
+      return to
     }
     const cost = R.antCost(me.ants)
-    if (me.ants < 3 && me.cookies >= cost && me.ants < R.antLimit(me.level)) {
+    if (yard() && me.ants < 3 && me.cookies >= cost && me.ants < R.antLimit(me.level)) {
       hint = me.ants === 0 ? 'Hatch your first ant' : ''
       return plots.plots[v.info.plot].nest
     }
@@ -697,7 +902,7 @@ export function createClient(o) {
       let best = null
       let bd = Infinity
       for (const it of foods.items.values()) {
-        if (!foods.landed(it) || R.antsFor(it.kg, R.strength(me)) > 1 + me.ants) continue
+        if (!foods.landed(it) || it.kg > R.power(me)) continue
         const d = Math.hypot(it.x - player.position.x, it.z - player.position.z) + (it.type === 'crumb' ? 0 : 6)
         if (d < bd) {
           bd = d
@@ -707,7 +912,20 @@ export function createClient(o) {
       if (first) hint = 'Pick up the crumb'
       return best
     }
+    // The first gate, egg, drink and guard are always pointed at; so is the way there later on.
+    const q = R.currentQuest(me)
+    if (['gate', 'egg', 'foe'].includes(q.type) && (q.type !== 'gate' || !J.gateNeed(me, LINK[q.link], LINK[q.link].from ?? 'a')) && !(q.type === 'egg' && me.cookies < 100)) {
+      if (q.type === 'foe' && R.power(me) * R.attackBonus(me) < here.area.guard?.power * 0.6) return null
+      const to = journey.lead(journey.questSpot(q))
+      return to && Math.hypot(to.x - v.state.x, to.z - v.state.z) > 7 ? to : null
+    }
     return null
+  }
+  function showWay(q) {
+    S.want = { until: performance.now() + 60000, spot: journey.questSpot(q) }
+    const to = journey.lead(S.want.spot)
+    if (!to) hud.say('Look around in this zone', 'good')
+    else if (S.want.spot.zone !== here.area.id) hud.say('Follow the arrow to the next zone', 'good')
   }
   const hintEl = document.createElement('div')
   hintEl.className = 'hint out'
@@ -753,8 +971,8 @@ export function createClient(o) {
     const now = performance.now() / 1000
     // The local ant follows the physics body.
     const p = player.renderPosition
-    const used = v.colony.loads.reduce((n, l) => n + l.ants, 0)
-    player.speedScale = R.speedBonus(S.me) * R.loadSpeed(used, 1 + S.me.ants) * (S.knobs.moveSpeed ?? 1)
+    const used = v.colony.loads.reduce((n, l) => n + l.kg, 0)
+    player.speedScale = R.speedBonus(S.me) * R.loadSpeed(used, R.power(S.me)) * (S.knobs.moveSpeed ?? 1)
     player.gravityScale = S.knobs.gravity ?? 1
     Object.assign(v.state, { x: p.x, y: p.y, z: p.z, yaw: player.facing, speed: Math.hypot(player.velocity.x, player.velocity.z), vy: player.velocity.y, grounded: player.grounded })
     if (player.landed > 5) {
@@ -773,7 +991,7 @@ export function createClient(o) {
     if (poseT >= NET.poseEvery) sendPose()
 
     // Home with something: it is delivered at once.
-    if (v.colony.loads.length && !v.flown && !S.pending.size && R.onPlot(AREA, S.plot, p.x, p.z, REACH.plotPad)) {
+    if (v.colony.loads.length && !v.flown && !S.pending.size && atHome(p, v)) {
       const loads = v.colony.loads.map((l) => ({ ...l }))
       const flight = { done: false, then: null, at: t }
       v.flown = flight
@@ -792,11 +1010,12 @@ export function createClient(o) {
 
     setColony(S.me.ants, v.colony.biggest)
     updateAction(dt, t)
+    journey.update(dt, t, current)
     let steps = 0
     for (const w of views.values()) {
       w.update(dt, t, now, serverNow())
       const s = w.state
-      if (!w.local) w.colony.rush = w.helping && treat.info ? { x: treat.x, z: treat.z, radius: TREAT.size * 0.8, ants: w.helping } : null
+      if (!w.local) w.colony.rush = w.helping && treat.info && yard() ? { x: treat.x, z: treat.z, radius: TREAT.size * 0.8, ants: 100 } : null
       const loud = quiet(w)
       if (w.hero.stepped && loud > 0.3) {
         const heavy = w.colony.biggest
@@ -804,7 +1023,7 @@ export function createClient(o) {
         audio.play(heavy > 1.4 ? 'thud' : 'step', { vol: (w.local ? 0.24 : 0.12) * loud * (1 + heavy * 0.2), rate: heavy > 1.4 ? 1.5 - Math.min(0.7, heavy * 0.12) : 1, vary: 0.12 })
         if (w.colony.count > 4 && Math.random() < 0.6) {
           const i = (Math.random() * w.colony.count) | 0
-          fx.one({ x: w.colony.x[i], y: 0.1, z: w.colony.z[i], vy: 0.5, size: 0.5, life: 0.4, color: '#e6d6b4', shape: 'puff', drag: 2 })
+          fx.one({ x: w.colony.x[i], y: w.colony.y[i] + 0.1, z: w.colony.z[i], vy: 0.5, size: 0.5, life: 0.4, color: '#e6d6b4', shape: 'puff', drag: 2 })
         }
       }
       if (s.speed > 1) steps += Math.min(1, w.colony.count / 40) ** 0.5 * loud
@@ -828,21 +1047,30 @@ export function createClient(o) {
     updateFoodLabels(t, dt)
     updateTreat(t)
     const to = guideTarget()
-    arrow.update(dt, t, v.state, to)
+    foods.glow = glow?.id ? glow : null
+    arrow.update(dt, t, v.state, scenesOn() ? null : to)
+    if (scenesOn()) hint = ''
     if (hintEl.textContent !== hint) hintEl.textContent = hint
     foods.update(dt, t, allColonies(), camera, blob)
     swarm.update(camera)
     life.update(dt, t, v.state, goldenItems())
     hud.update(dt, serverNow())
   }
-  const blob = (x, z, size) => swarm.blob(x, z, size)
+  function atHome(p, v) {
+    if (yard()) return R.onPlot(AREA, S.plot, p.x, p.z, REACH.plotPad)
+    if (!S.me.burrows.includes(here.area.id) || FOODS[v.colony.loads[0].type].homeOnly) return false
+    const m = burrowMouth(here.area)
+    return Math.hypot(p.x - m.x, p.z - m.z) < REACH.burrow - 1.5
+  }
+  const blob = (x, z, size, y) => swarm.blob(x, z, size, y)
   function* allColonies() {
     for (const v of views.values()) yield v.colony
   }
+  const scenesOn = () => o.scenes.on
   const goldList = []
   function goldenItems() {
     goldList.length = 0
-    for (const it of foods.items.values()) if (it.golden) goldList.push(it)
+    for (const it of foods.items.values()) if (it.golden || it === foods.glow) goldList.push(it)
     return goldList
   }
 
@@ -855,6 +1083,28 @@ export function createClient(o) {
     refresh,
     update,
     drawTag,
+    journey,
+    showWay,
+    freeKg,
+    // Slow motion and the short stops of big hits: how fast time runs now.
+    pace(dt) {
+      if (stop > 0) {
+        stop -= dt
+        return 0.05
+      }
+      if (slowFor > 0) {
+        slowFor -= dt
+        time = 0.3
+      } else time += (1 - time) * Math.min(1, dt * 8)
+      return time
+    },
+    second() {
+      if (second) perform(second)
+    },
+    // The odds of the egg close by.
+    oddsHere() {
+      if (here.area.egg && Math.hypot(here.area.egg.x - player.position.x, here.area.egg.z - player.position.z) < REACH.egg) o.windows().show('egg')
+    },
     // The player with this Bloxity account, if they are here.
     byAccount: (id) => [...views.values()].find((v) => v.info.account && v.info.account === id),
     // A new connection: its messages come in through receive().
@@ -876,6 +1126,5 @@ export function createClient(o) {
     setCaps() {
       for (const v of views.values()) v.setCap(o.followers())
     },
-    freeAnts,
   }
 }

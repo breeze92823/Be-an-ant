@@ -21,6 +21,12 @@ const lastAt = {}
 const vol = { master: 0.8, music: 0.8 }
 let paused = new Set() // reasons to be silent: 'hidden', 'ad'
 let lively = 0
+let zoneNow = 0 // the zone whose layer should play (0 = the yard: none)
+let fightNow = 0
+const extra = {} // 'zone' | 'fight' -> { src, gain, id }
+let musicAt = 0 // when the loops began: every later layer joins in step
+let worker = null
+let waiting = null
 
 const ok = () => ctx && unlocked && !paused.size && ctx.state === 'running'
 
@@ -74,6 +80,8 @@ async function prepare() {
     })
     worker.terminate()
     startMusic(done, rate)
+    wantLayer('fight', 'fight')
+    wantLayer('zone', zoneNow)
   } catch (err) {
     console.warn('[audio] no music', err)
   }
@@ -82,6 +90,7 @@ function startMusic(layers, rate) {
   if (music) return
   music = {}
   const at = ctx.currentTime + 0.12
+  musicAt = at
   for (const name of ['calm', 'lively']) {
     const buf = ctx.createBuffer(2, layers[name][0].length, rate)
     buf.copyToChannel(layers[name][0], 0)
@@ -97,12 +106,69 @@ function startMusic(layers, rate) {
   }
   mixMusic(3)
 }
+// One more layer on top of the garden's two, rendered when it is needed and freed when the zone is left.
+const queue = []
+function wantLayer(slot, id) {
+  if (!music || extra[slot]?.id === id) return
+  const old = extra[slot]
+  if (old) {
+    old.gain.gain.setTargetAtTime(0, ctx.currentTime, 0.5)
+    old.src.stop(ctx.currentTime + 2.2)
+    old.src.onended = () => {
+      old.gain.disconnect()
+      old.src.buffer = null
+    }
+    delete extra[slot]
+  }
+  for (let i = queue.length - 1; i >= 0; i--) if (queue[i][0] === slot) queue.splice(i, 1)
+  if (!id) return
+  queue.push([slot, id])
+  nextLayer()
+}
+function nextLayer() {
+  if (waiting || !queue.length) return
+  waiting = queue.shift()
+  try {
+    worker ??= new Worker(new URL('./music.worker.js', import.meta.url), { type: 'module' })
+  } catch {
+    waiting = null
+    return
+  }
+  worker.onmessage = ({ data }) => {
+    const [slot, id] = waiting
+    waiting = null
+    if (slot === 'fight' || id === zoneNow) startLayer(slot, id, data.layer)
+    nextLayer()
+  }
+  worker.onerror = () => {
+    waiting = null
+    nextLayer()
+  }
+  worker.postMessage({ rate: AUDIO.musicRate, zone: waiting[1] })
+}
+function startLayer(slot, id, [l, r]) {
+  const buf = ctx.createBuffer(2, l.length, AUDIO.musicRate)
+  buf.copyToChannel(l, 0)
+  buf.copyToChannel(r, 1)
+  const src = ctx.createBufferSource()
+  src.buffer = buf
+  src.loop = true
+  const gain = ctx.createGain()
+  gain.gain.value = 0
+  src.connect(gain).connect(musicBus)
+  const at = ctx.currentTime + 0.1
+  src.start(at, (((at - musicAt) % buf.duration) + buf.duration) % buf.duration)
+  extra[slot] = { src, gain, id }
+  mixMusic(3)
+}
 // Equal-power crossfade between the two running layers.
 function mixMusic(seconds = 2.5) {
   if (!music) return
   const t = ctx.currentTime
   music.calm.setTargetAtTime(Math.cos((lively * Math.PI) / 2), t, seconds / 3)
   music.lively.setTargetAtTime(Math.sin((lively * Math.PI) / 2), t, seconds / 3)
+  extra.zone?.gain.gain.setTargetAtTime(0.75 - fightNow * 0.45, t, seconds / 3)
+  extra.fight?.gain.gain.setTargetAtTime(fightNow * 0.8, t, fightNow ? 0.25 : 1)
 }
 function startMarch() {
   if (march) return
@@ -207,7 +273,18 @@ export const audio = {
     lively = k
     if (ctx) mixMusic()
   },
-  stats: () => ({ state: ctx?.state ?? 'none', voices: voices.filter((x) => ctx && x.until > ctx.currentTime).length, music: music ? 1 : 0, march: march ? 1 : 0, buffers: Object.keys(buffers).length, master: master ? Math.round(master.gain.value * 100) / 100 : 0, paused: [...paused] }),
+  // The layer of a zone (0 = none). Both garden layers go on underneath, in step.
+  setZone(id) {
+    if (id === zoneNow) return
+    zoneNow = id
+    if (ctx) wantLayer('zone', id)
+  },
+  setFight(on) {
+    if (on === fightNow) return
+    fightNow = on
+    if (ctx) mixMusic(1.2)
+  },
+  stats: () => ({ layers: Object.keys(extra).length, state: ctx?.state ?? 'none', voices: voices.filter((x) => ctx && x.until > ctx.currentTime).length, music: music ? 1 : 0, march: march ? 1 : 0, buffers: Object.keys(buffers).length, master: master ? Math.round(master.gain.value * 100) / 100 : 0, paused: [...paused] }),
   // Dev: an analyser on the output, to measure peaks.
   tap() {
     const a = ctx.createAnalyser()

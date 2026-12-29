@@ -25,6 +25,7 @@ export function createTreat(scene) {
     mesh = null
   }
   const material = foodMaterial()
+  let active = true
   return {
     x, z,
     get info() {
@@ -46,10 +47,14 @@ export function createTreat(scene) {
         scene.add(mesh)
       }
     },
+    setActive(on) {
+      active = on
+      if (mesh) mesh.visible = false
+    },
     weight: (now) => (info ? treatWeight(info.kg, Math.max(0, (now - info.landAt) / 1000)) : 0),
-    isDown: (now) => !!info && now >= info.landAt && !info.liftAt,
+    isDown: (now) => active && !!info && now >= info.landAt && !info.liftAt,
     update(t, now, onLand) {
-      if (!mesh || !info) return
+      if (!mesh || !info || !active) return
       const until = (info.landAt - now) / 1000
       let y = 0.05
       let sq = 0

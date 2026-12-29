@@ -4,6 +4,13 @@
 // zoom (consumed by camera.js), edge-triggered actions cleared by their consumer.
 // Touch controls (touch.js) write look/zoom/jump directly and move/sprint via
 // setTouchMove/setTouchSprint, which are merged with the keys here.
+const reasons = new Set()
+// Nothing moves while there is a reason: 'ad', 'scene', 'down'.
+export function freeze(reason, on) {
+  if (on) reasons.add(reason)
+  else reasons.delete(reason)
+  inputState.frozen = reasons.size > 0
+}
 export const inputState = {
   move: { x: 0, z: 0 }, // x = strafe (+ right), z = forward (+ forward)
   look: { dx: 0, dy: 0 }, // raw pixels since the camera last read them

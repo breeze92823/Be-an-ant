@@ -93,12 +93,25 @@ export function addDynamic(mesh, shape, { density = 1, friction = 0.6, restituti
 }
 
 const PLAIN = ((0x0001 << 16) | 0xffff) >>> 0
+// While `collect` is a list, new fixed colliders are noted in it, so a zone can take its own away again.
+let collect = null
+export function collecting(fn) {
+  const list = (collect = [])
+  try {
+    fn()
+  } finally {
+    collect = null
+  }
+  return list
+}
 // Fixed collider at a world transform (no body needed for static geometry).
 export function addFixed(shape, position, rotation = null, { friction = 0.8, restitution = 0 } = {}) {
   shape.setTranslation(position.x, position.y, position.z).setFriction(friction).setRestitution(restitution)
   if (shape.collisionGroups === 0xffffffff) shape.setCollisionGroups(PLAIN) // not in the camera's way
   if (rotation) shape.setRotation({ x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w })
-  return world.createCollider(shape)
+  const c = world.createCollider(shape)
+  collect?.push(c)
+  return c
 }
 
 // Fixed box matching a BoxGeometry mesh (uses the mesh's world position/rotation and geometry size).

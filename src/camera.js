@@ -56,10 +56,23 @@ export function pullBack(seconds, metres) {
   pullSize = metres
 }
 
+// A scene takes the camera over: fn(camera, dt) places it; null gives it back.
+let shot = null
+export const setShot = (fn) => (shot = fn)
+export const setYaw = (yaw, pitch = CAMERA.startPitch) => Object.assign(state, { yaw, pitch })
+let fightPull = 0
+export const setFight = (on) => (fightPull = on ? 5 : 0)
+
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v)
 const ease = (rate, dt) => 1 - Math.exp(-rate * dt)
 
 export function update(camera, dt) {
+  if (shot) {
+    inputState.look.dx = inputState.look.dy = inputState.zoom = 0
+    initialised = false
+    shot(camera, dt)
+    return
+  }
   if (!inputState.frozen) {
     state.yaw -= inputState.look.dx * CAMERA.lookSensitivity * sensitivity
     state.pitch = clamp(state.pitch + inputState.look.dy * CAMERA.lookSensitivity * sensitivity, CAMERA.minPitch, CAMERA.maxPitch)
@@ -97,7 +110,7 @@ export function update(camera, dt) {
   }
 
   zoomEased += (zoomTarget - zoomEased) * ease(CAMERA.zoomEase, dt)
-  extra += (extraTarget - extra) * ease(1.8, dt)
+  extra += (extraTarget + fightPull - extra) * ease(1.8, dt)
   push *= Math.exp(-7 * dt)
   let show = 0
   if (pull > 0) {

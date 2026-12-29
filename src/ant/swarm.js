@@ -4,10 +4,13 @@ import { BufferAttribute, CanvasTexture, DynamicDrawUsage, InstancedBufferAttrib
 import { bodyColors, farMaterial, followerMaterial } from './materials.js'
 import { FOLLOWER_SCALE, buildFarBody } from './model.js'
 import { MAX_ANTS } from './colony.js'
+import { buildSpecial, lookOf, specialMaterial } from './special.js'
+import { COARSE_POINTER } from '../config.js'
 
 const FAR_MAX = 600
 const SHADOW_MAX = 760
 const BLOBS = 110
+const SPECIAL_MAX = COARSE_POINTER ? 36 : 110
 
 function shadowTexture() {
   const c = document.createElement('canvas')
@@ -83,7 +86,9 @@ export class Swarm {
     quad.setAttribute('color', new BufferAttribute(new Float32Array(12).fill(1), 3))
     this.shadows = instanced(quad, new MeshBasicMaterial({ map: shadowTexture(), blending: MultiplyBlending, transparent: true, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -2 }), SHADOW_MAX)
     this.shadows.renderOrder = 1
-    scene.add(this.far, this.shadows)
+    // Every special ant of everybody: one draw call.
+    this.special = instanced(buildSpecial(), specialMaterial(), SPECIAL_MAX, { anim: 2, anim2: 2, wears: 4, cA: 3, cB: 3, cC: 3 })
+    scene.add(this.far, this.shadows, this.special)
     this.drawn = 0
     this.nb = 0 // blobs asked for this frame
   }
@@ -124,8 +129,8 @@ export class Swarm {
   }
 
   // A contact shadow for something else (food on phones); call before update().
-  blob(x, z, size) {
-    if (this.nb < BLOBS) put(this.shadows.instanceMatrix.array, this.nb++, x, 0.07, z, 0, size, 1)
+  blob(x, z, size, y = 0) {
+    if (this.nb < BLOBS) put(this.shadows.instanceMatrix.array, this.nb++, x, y + 0.07, z, 0, size, 1)
   }
 
   update(camera) {
@@ -141,6 +146,9 @@ export class Swarm {
     const sm = this.shadows.instanceMatrix.array
     let nf = 0
     let ns = this.nb
+    let np = 0
+    const pm = this.special.instanceMatrix.array
+    const pa = this.special.geometry.attributes
     this.nb = 0
     this.drawn = 0
     for (const o of this.owners) {
@@ -176,12 +184,45 @@ export class Swarm {
           }
           nf++
         }
-        if (ns < SHADOW_MAX && d2 < 3600) put(sm, ns++, c.x[i], Math.max(0.075, c.y[i] - (c.hop[i] < 1 ? c.y[i] : 0) + 0.075), c.z[i], c.yaw[i], 1.75 * s, 1)
+        if (ns < SHADOW_MAX && d2 < 3600) put(sm, ns++, c.x[i], (c.hop[i] < 1 ? 0 : c.y[i]) + 0.075, c.z[i], c.yaw[i], 1.75 * s, 1)
+      }
+      for (const sp of c.special) {
+        const i = sp.i
+        const dx = c.x[i] - cx
+        const dz = c.z[i] - cz
+        this.drawn++
+        if (np >= SPECIAL_MAX || dx * fx + dz * fz < -4) continue
+        const look = lookOf(sp.k)
+        const s = FOLLOWER_SCALE * 1.12 * look.size * (1 + sp.s * 0.06) * c.crown
+        put(pm, np, c.x[i], c.y[i] + Math.abs(Math.sin(c.phase[i] * 0.5)) * 0.12 * c.amp[i], c.z[i], c.yaw[i], s)
+        pa.anim.setXY(np, c.phase[i], c.amp[i])
+        // Standing still they sway, each at its own beat.
+        pa.anim2.setXY(np, look.glow ? 1 : 0, (c.time ?? 0) + c.seed[i] * 7)
+        pa.wears.setXYZW(np, ...look.wears)
+        pa.cA.setXYZ(np, look.a.r, look.a.g, look.a.b)
+        pa.cB.setXYZ(np, look.b.r, look.b.g, look.b.b)
+        pa.cC.setXYZ(np, look.c.r, look.c.g, look.c.b)
+        np++
+        if (ns < SHADOW_MAX) put(sm, ns++, c.x[i], c.y[i] + 0.075, c.z[i], c.yaw[i], 2.3 * s, 1)
       }
       if (ns < SHADOW_MAX) put(sm, ns++, o.hero.x, 0.075 + (o.hero.ground ?? 0), o.hero.z, o.hero.yaw, 3.1, 1)
       if (mesh) flush(mesh, nn, ['anim'])
     }
     flush(far, nf, ['anim', 'cBody', 'cSkin', 'cHair'])
+    // The newborn of a hatching film: bigger, with a jump and a turn.
+    const g = this.guest
+    if (g && np < SPECIAL_MAX) {
+      const hop = Math.abs(Math.sin(Math.min(1, g.t / 0.55) * Math.PI)) * 2.4 + (g.t > 0.7 ? Math.abs(Math.sin(g.t * 7)) * 0.35 : 0)
+      put(pm, np, g.x, g.y + hop, g.z, g.yaw + (g.t < 0.55 ? (1 - g.t / 0.55) * 6.28 : Math.sin(g.t * 3) * 0.25), 1.35 * g.look.size)
+      pa.anim.setXY(np, g.t * 12, g.t < 0.6 ? 1 : 0.25)
+      pa.anim2.setXY(np, g.look.glow ? 1 : 0, g.t)
+      pa.wears.setXYZW(np, ...g.look.wears)
+      pa.cA.setXYZ(np, g.look.a.r, g.look.a.g, g.look.a.b)
+      pa.cB.setXYZ(np, g.look.b.r, g.look.b.g, g.look.b.b)
+      pa.cC.setXYZ(np, g.look.c.r, g.look.c.g, g.look.c.b)
+      np++
+    }
+    flush(this.special, np, ['anim', 'anim2', 'wears', 'cA', 'cB', 'cC'])
     flush(this.shadows, ns, [])
   }
 }

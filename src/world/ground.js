@@ -6,9 +6,14 @@ import {
 import { AREA } from '../config.js'
 import { worldify } from './materials.js'
 import { at, merge, mulberry32, noise, paint } from './geo.js'
+import { rampOf } from '../game/terrain.js'
 
 // Tileable lawn: layered short strokes, light tips over dark roots.
-function lawnTexture(size = 512) {
+let lawnMap = null
+let soilMap = null
+export const lawnTexture = () => (lawnMap ??= paintLawn())
+export const soilTexture = () => (soilMap ??= paintSoil())
+function paintLawn(size = 512) {
   const c = document.createElement('canvas')
   c.width = c.height = size
   const g = c.getContext('2d')
@@ -41,7 +46,7 @@ function lawnTexture(size = 512) {
   return t
 }
 
-function soilTexture(size = 256) {
+function paintSoil(size = 256) {
   const c = document.createElement('canvas')
   c.width = c.height = size
   const g = c.getContext('2d')
@@ -69,7 +74,7 @@ function soilTexture(size = 256) {
   return t
 }
 
-const planarUv = (geo, scale) => {
+export const planarUv = (geo, scale) => {
   const pos = geo.attributes.position
   const uv = new Float32Array(pos.count * 2)
   for (let i = 0; i < pos.count; i++) {
@@ -80,7 +85,7 @@ const planarUv = (geo, scale) => {
   return geo
 }
 
-export function buildGround(scene) {
+export function buildGround() {
   const { half, plots, plotSize, middle } = AREA
   const root = new Group()
   // Lawn, with slow patches of lighter and darker green in the vertex colours.
@@ -120,8 +125,7 @@ export function buildGround(scene) {
   const soilMesh = new Mesh(soilGeo, soilMat)
   soilMesh.receiveShadow = true
   root.add(soilMesh)
-  scene.add(root)
-  return { soilTexture: soilMat.map }
+  return root
 }
 
 // --- Small grass around the player ---------------------------------------------------------------------
@@ -165,7 +169,9 @@ export function createLawn(scene, max) {
     spots[i * 4 + 3] = 0.5 + rand() * 0.6
   }
   geo.setAttribute('spot', new InstancedBufferAttribute(spots, 4))
-  const boxes = AREA.plots.map((p) => new Vector4(p.x, p.z, AREA.plotSize / 2 + 0.9, 0))
+  // Where no grass grows: up to six boxes (x, z, half width, half depth), set for each zone.
+  const boxes = AREA.plots.map((p) => new Vector4(p.x, p.z, AREA.plotSize / 2 + 0.9, AREA.plotSize / 2 + 0.9))
+  while (boxes.length < 8) boxes.push(new Vector4(9999, 9999, 0, 0))
   const local = {
     uBoxes: { value: boxes },
     uMiddle: { value: new Vector3(AREA.middle.x, AREA.middle.z, AREA.middle.r) },
@@ -180,7 +186,7 @@ export function createLawn(scene, max) {
       float keep = 1.0 - smoothstep(${(FIELD * 0.36).toFixed(1)}, ${(FIELD * 0.5).toFixed(1)}, length(base - uFocus.xz));
       for (int i = 0; i < ${boxes.length}; i++) {
         vec2 d = abs(base - uBoxes[i].xy);
-        keep *= step(uBoxes[i].z, max(d.x, d.y));
+        keep *= step(0.0, max(d.x - uBoxes[i].z, d.y - uBoxes[i].w));
       }
       keep *= step(uMiddle.z, length(base - uMiddle.xy)) * step(abs(base.x), uHalf.x) * step(abs(base.y), uHalf.y);
       float size = spot.w * keep;
@@ -210,10 +216,25 @@ export function createLawn(scene, max) {
   mesh.frustumCulled = false
   mesh.receiveShadow = true
   scene.add(mesh)
+  let grass = true
+  let wanted = 0
   return {
+    // The lawn of a zone (or none).
+    setArea(area) {
+      grass = area.look.ground === 'lawn'
+      const list = area.plots.length
+        ? area.plots.map((p) => [p.x, p.z, area.plotSize / 2 + 0.9, area.plotSize / 2 + 0.9])
+        : [...area.terraces.flatMap((t, i) => { const r = rampOf(area, i); return [[t.x, t.z, t.w / 2 + 0.2, t.d / 2 + 0.2], ...(r ? [[r.x, r.z, r.hx, r.hz]] : [])] }), ...area.props.filter((o) => o.kind === 'planter').map((o) => [o.x, o.z, o.w / 2 + 0.4, o.d / 2 + 0.4])]
+      boxes.forEach((b, i) => b.set(...(list[i] ?? [9999, 9999, 0, 0])))
+      local.uMiddle.value.set(area.middle.x, area.middle.z, area.middle.r)
+      local.uHalf.value.set(area.half.x + 2, area.half.z + 2)
+      mat.color.set(area.look.tint ?? '#ffffff')
+      this.setCount(wanted)
+    },
     setCount(n) {
+      wanted = n
       mesh.count = Math.min(max, Math.round(n))
-      mesh.visible = mesh.count > 0
+      mesh.visible = grass && mesh.count > 0
     },
   }
 }

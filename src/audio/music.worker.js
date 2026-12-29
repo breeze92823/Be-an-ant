@@ -19,7 +19,11 @@ const TUNE = [
   [69, _, 72, 69, _, 65, _, 69], [71, _, 74, 71, _, 67, _, 71], [72, _, 67, 64, _, 67, _, _], [72, _, _, _, _, _, _, _],
 ]
 
-self.onmessage = ({ data: { rate } }) => {
+// How each zone colours the tune: [instrument, octave shift, density, brightness]. Same tempo, length and harmony as the
+// two garden layers, so every zone's layer can run in step with them.
+const ZONE = [null, ['pluck', 12, 1, 0.7], ['whistle', 12, 0.6, 0.5], ['glass', 0, 0.5, 0.3], ['harp', 12, 1, 0.4], ['flute', 12, 0.6, 0.4], ['wood', 0, 1, 0.8], ['whistle', 0, 0.5, 0.4], ['piano', 0, 0.8, 0.5], ['toy', 24, 1, 0.9], ['glass', 12, 0.8, 0.6], ['toy', 12, 0.5, 0.3], ['wood', 12, 1, 0.9], ['glass', 24, 0.6, 0.8]]
+
+self.onmessage = ({ data: { rate, zone } }) => {
   const len = Math.round(BARS * 8 * EIGHTH * rate)
   const layer = () => [new Float32Array(len), new Float32Array(len)]
   const calm = layer()
@@ -89,6 +93,53 @@ self.onmessage = ({ data: { rate } }) => {
     })
   }
   const bar = 8 * EIGHTH
+  if (zone !== undefined) {
+    // One zone's layer, or ('fight') the drums and driving bass of a fight.
+    const out = layer()
+    const voice = (kind, bright) => (at, m, vol, pan) => {
+      const f = N(m)
+      const v = {
+        whistle: (t) => (Math.sin(TAU * f * t + Math.sin(TAU * 5.4 * t) * 0.25) + 0.1 * Math.sin(TAU * f * 2 * t)) * Math.min(1, t / 0.05) * Math.exp(-t * 3),
+        flute: (t) => (Math.sin(TAU * f * t + Math.sin(TAU * 5 * t) * 0.18) + 0.22 * Math.sin(TAU * f * 3 * t) * bright) * Math.min(1, t / 0.07) * Math.exp(-t * 2.2),
+        glass: (t) => (Math.sin(TAU * f * t) + 0.4 * bright * Math.sin(TAU * f * 2.76 * t) * Math.exp(-t * 6)) * Math.min(1, t / 0.004) * Math.exp(-t * 2.6),
+        toy: (t) => (Math.sin(TAU * f * t) + 0.5 * Math.sin(TAU * f * 4.02 * t) * Math.exp(-t * 16)) * Math.min(1, t / 0.002) * Math.exp(-t * 5),
+        piano: (t) => (Math.sin(TAU * f * t) + 0.45 * Math.sin(TAU * f * 2 * t) + 0.2 * Math.sin(TAU * f * 3 * t)) * Math.min(1, t / 0.004) * Math.exp(-t * 3.4),
+        wood: (t) => (Math.sin(TAU * f * t) + 0.35 * bright * Math.sin(TAU * f * 3.93 * t) * Math.exp(-t * 28)) * Math.min(1, t / 0.002) * Math.exp(-t * 8),
+      }[kind]
+      if (v) put(out, at, 1.3, pan, vol, v)
+      else pluck(out, at, m, vol, pan, bright)
+    }
+    if (zone === 'fight') {
+      for (let b = 0; b < BARS; b++) {
+        const t0 = b * bar
+        const root = CHORDS[b][0] - 24
+        for (let i = 0; i < 8; i++) {
+          bass(out, t0 + i * EIGHTH, root + (i === 6 ? 7 : i === 7 ? 10 : 0), 0.24, 0.3)
+          shaker(out, t0 + i * EIGHTH, 0.09, 0.3)
+          if ([0, 3, 4, 6].includes(i)) kick(out, t0 + i * EIGHTH, 0.42)
+        }
+        clap(out, t0 + 2 * EIGHTH, 0.2)
+        clap(out, t0 + 6 * EIGHTH, 0.2)
+      }
+    } else {
+      const [kind, up, dense, bright] = ZONE[zone] ?? ZONE[1]
+      const play = voice(kind, bright)
+      for (let b = 0; b < BARS; b++) {
+        const t0 = b * bar
+        const ch = CHORDS[b]
+        // Answers the tune in its rests.
+        TUNE[b].forEach((m, i) => {
+          if (!m && TUNE[b][(i + 7) % 8] && (i + b) % (dense > 0.7 ? 1 : 2) === 0) play(t0 + i * EIGHTH, ch[(i + b) % 3] + up, 0.13, i % 2 ? 0.45 : -0.45)
+        })
+        if (b % 2 === 0 || dense > 0.7) play(t0, ch[2] + up, 0.12, -0.2)
+        pad(out, t0, ch[1] + (up > 12 ? 12 : 0), 0.035, bar * 1.1, 0.3)
+      }
+    }
+    let peak = 0
+    for (const ch of out) for (const v of ch) peak = Math.max(peak, Math.abs(v))
+    for (const ch of out) for (let i = 0; i < len; i++) ch[i] *= 0.6 / peak
+    return self.postMessage({ zone, layer: out }, [out[0].buffer, out[1].buffer])
+  }
   for (let b = 0; b < BARS; b++) {
     const ch = CHORDS[b]
     const t0 = b * bar

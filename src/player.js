@@ -19,6 +19,7 @@ export const player = {
   dims: { ...PLAYER_DIMS },
   speedScale: 1, // upgrades, carried load, event knobs
   gravityScale: 1,
+  push: { x: 0, z: 0 },
   jumped: false, // set on take-off, cleared by whoever shows it
   landed: 0, // m/s of the last landing, cleared by whoever shows it
 }
@@ -51,6 +52,13 @@ export function createPlayerBody() {
 // Where falling out of the world puts the player back: their plot.
 export function setSpawn(x, z, facing) {
   Object.assign(spawn, { x, z, facing })
+}
+// A springy pad.
+export function launch(up) {
+  player.velocity.y = up
+  player.grounded = false
+  sinceGrounded = 1
+  player.lifted = true
 }
 export function resetPlayer(at = spawn, facing = spawn.facing) {
   const { x, y, z } = at
@@ -110,9 +118,10 @@ function step(dt) {
   const wishX = (fwdX * mv.z + rightX * mv.x) * scale
   const wishZ = (fwdZ * mv.z + rightZ * mv.x) * scale
   const speed = (inputState.sprint ? MOVE.run : MOVE.walk) * player.speedScale
+  const push = player.push // wind
 
   const rate = !player.grounded ? PHYSICS.airAccel : len > 0.01 ? PHYSICS.accel : PHYSICS.decel
-  approach2D(player.velocity, wishX * speed, wishZ * speed, rate * dt)
+  approach2D(player.velocity, wishX * speed + push.x, wishZ * speed + push.z, rate * dt)
 
   // Jump: buffered a little before landing, and allowed a little after leaving a ledge.
   if (inputState.jump) {
@@ -120,7 +129,8 @@ function step(dt) {
     inputState.jump = false
   }
   sinceGrounded = player.grounded ? 0 : sinceGrounded + dt
-  let jumped = false
+  let jumped = !!player.lifted
+  player.lifted = false
   if (jumpQueued > 0 && sinceGrounded <= PHYSICS.coyoteTime) {
     player.velocity.y = PHYSICS.jumpSpeed
     jumpQueued = 0

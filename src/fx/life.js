@@ -56,6 +56,9 @@ function ladybird() {
   return merge(list)
 }
 
+// What drifts through the air of each kind of zone: [colour, shape, size, fall].
+const AIR = { day: ['#fff7c9', 'dot', 0.2, 0.12], sunset: ['#ffd8a0', 'dot', 0.22, 0.1], cave: ['#7fffe0', 'dot', 0.26, 0.2], pond: ['#eaffff', 'ring', 0.3, 0.5], blossom: ['#ffb7da', 'petal', 0.45, -1.1], shed: ['#ffe9b8', 'dot', 0.16, 0.06], indoor: ['#fff3d0', 'dot', 0.16, 0.05], basement: ['#dff4ff', 'ring', 0.4, 0.9], moon: ['#cfd8ff', 'dot', 0.18, 0.05], kitchen: ['#fff3d0', 'puff', 0.4, 0.6], ice: ['#ffffff', 'dot', 0.24, -0.9] }
+
 export function createLife(scene, fx) {
   const rand = mulberry32(77)
   const flowers = AREA.props.filter((p) => p.kind === 'flower')
@@ -118,16 +121,24 @@ export function createLife(scene, fx) {
   let fall = 0
 
   let next = 0
+  let yard = true
+  let air = AIR.day
   return {
+    setArea(area) {
+      yard = area.plots.length > 0
+      air = AIR[area.look.mood] ?? AIR.day
+      flock.visible = yard
+      bug.visible = yard
+    },
     setWeather(name) {
       weather = WEATHER[name] ?? null
     },
-    flash(x, z) {
-      flash = { x, z, t: 0 }
+    flash(x, z, y = 0) {
+      flash = { x, y, z, t: 0 }
     },
     // golden = food items that are gold; p = the player's position
     update(dt, t, p, golden) {
-      for (let i = 0; i < N; i++) {
+      if (yard) for (let i = 0; i < N; i++) {
         const f = flies[i]
         if (f.rest > 0) f.rest -= dt
         else f.t += dt * f.speed
@@ -165,7 +176,7 @@ export function createLife(scene, fx) {
         if (k >= 2) break
         const m = beams[k++]
         m.visible = true
-        m.position.set(g.x, 0, g.z)
+        m.position.set(g.x, g.y ?? 0, g.z)
         m.scale.set(0.5 + g.size * 0.3, 1, 0.5 + g.size * 0.3)
         if (Math.random() < dt * 7 * fx.scale) fx.one({ x: g.x + (Math.random() - 0.5) * g.size * 2, y: 0.5 + Math.random() * g.size * 1.5, z: g.z + (Math.random() - 0.5) * g.size * 2, vy: 1.2, size: 0.5, life: 0.9, color: '#ffe27a', shape: 'star', spin: 2, drag: 0.5, glow: 1.4 })
       }
@@ -176,7 +187,7 @@ export function createLife(scene, fx) {
         flash.t += dt
         const w = flash.t / 0.8
         beamMat.opacity = Math.max(beamMat.opacity, 0.45 * (1 - w))
-        f.position.set(flash.x, 0, flash.z)
+        f.position.set(flash.x, flash.y ?? 0, flash.z)
         f.scale.set(1.6 * (1 - w) + 0.2, 1, 1.6 * (1 - w) + 0.2)
         if (w >= 1) flash = null
       }
@@ -196,11 +207,11 @@ export function createLife(scene, fx) {
         next = 0.22
         const ang = Math.random() * 6.283
         const d = 5 + Math.random() * 18
-        const leafy = Math.random() < 0.14
+        const leafy = yard && Math.random() < 0.14
         fx.one({
           x: p.x + Math.cos(ang) * d, y: leafy ? 9 + Math.random() * 6 : 1 + Math.random() * 7, z: p.z + Math.sin(ang) * d,
-          vx: 0.8, vy: leafy ? -1.2 : 0.12, vz: 0.4, size: leafy ? 0.75 : 0.16 + Math.random() * 0.14, life: leafy ? 7 : 5,
-          color: leafy ? (Math.random() < 0.5 ? '#a6dc45' : '#e0b43c') : '#fff7c9', shape: leafy ? 'leaf' : 'dot', drag: 0.02, spin: leafy ? 1.6 : 0, wave: leafy ? 1.6 : 0.5,
+          vx: 0.8, vy: leafy ? -1.2 : air[3], vz: 0.4, size: leafy ? 0.75 : air[2] * (0.8 + Math.random() * 0.7), life: leafy ? 7 : 5,
+          color: leafy ? (Math.random() < 0.5 ? '#a6dc45' : '#e0b43c') : air[0], shape: leafy ? 'leaf' : air[1], drag: 0.02, spin: leafy ? 1.6 : 0, wave: leafy ? 1.6 : 0.5,
         })
       }
     },

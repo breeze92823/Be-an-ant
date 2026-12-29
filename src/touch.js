@@ -145,7 +145,7 @@ const DROP = '<svg viewBox="0 0 24 24"><path d="M12 20 5 12h4V5h6v7h4z"/></svg>'
 const HAND = '<svg viewBox="0 0 24 24"><path d="M7 11V6.5a1.5 1.5 0 0 1 3 0V5a1.5 1.5 0 0 1 3 0v1a1.5 1.5 0 0 1 3 0v2a1.5 1.5 0 0 1 3 0v6c0 4-2.5 7-6.5 7S7.300 19 5.500 15.500L4 12.500c-.6-1.300 1-2.500 2-1.500z"/></svg>'
 
 // Returns { setAction({ label, icon, sub, tone } | null), setProgress(0..1), setDrop(on), active() }.
-export function installTouch({ onDrop, onUse }) {
+export function installTouch({ onDrop, onUse, onSecond }) {
   const root = el('div', 'touch-root')
   const left = el('div', 'touch-zone touch-left')
   const right = el('div', 'touch-zone touch-right')
@@ -155,7 +155,9 @@ export function installTouch({ onDrop, onUse }) {
   const action = el('button', 'touch-btn action idle', `<svg class="ring" viewBox="0 0 100 100"><circle cx="50" cy="50" r="45"/></svg><span class="face">${HAND}</span><span class="cap"></span>`)
   const jump = el('button', 'touch-btn jump', JUMP)
   const drop = el('button', 'touch-btn drop', `${DROP}<span>Drop</span>`)
-  for (const b of [action, jump, drop]) b.type = 'button'
+  const more = el('button', 'touch-btn more', '<span class="face"></span><span class="cap"></span>')
+  more.hidden = true
+  for (const b of [action, jump, drop, more]) b.type = 'button'
   jump.setAttribute('aria-label', 'Jump')
   drop.hidden = true
   press(action, () => {
@@ -166,7 +168,8 @@ export function installTouch({ onDrop, onUse }) {
     inputState.jump = true
   })
   press(drop, onDrop)
-  cluster.append(drop, jump, action)
+  press(more, () => onSecond?.())
+  cluster.append(drop, more, jump, action)
   root.append(left, right, cluster)
   document.body.appendChild(root)
 
@@ -185,7 +188,19 @@ export function installTouch({ onDrop, onUse }) {
   const face = action.querySelector('.face')
   const cap = action.querySelector('.cap')
   let shown = ''
+  let shown2 = ''
   return {
+    // A second thing within reach: { label, icon } or null.
+    setSecond(a) {
+      const key = a?.label ?? ''
+      if (key === shown2) return
+      shown2 = key
+      more.hidden = !a
+      if (!a) return
+      more.querySelector('.face').innerHTML = a.icon ?? HAND
+      more.querySelector('.cap').textContent = a.label
+      more.setAttribute('aria-label', a.label)
+    },
     active: () => document.body.classList.contains('touch-ui'),
     setAction(a) {
       const key = a ? `${a.label}|${a.sub ?? ''}|${a.tone ?? ''}|${a.icon ? 1 : 0}` : ''

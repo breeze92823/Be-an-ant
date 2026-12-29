@@ -3,6 +3,8 @@
 import { Color, CylinderGeometry, Path, PlaneGeometry, RingGeometry, Shape, TorusGeometry } from 'three'
 import { at, blade, block, cyl, displace, extrude, fbm3, ico, lathe, merge, mulberry32, noise, paint, seg, shade, smooth, sphere, tube, withDetail } from '../world/geo.js'
 
+import { LARDER } from './larder.js'
+
 const TAU = Math.PI * 2
 const C = (hex) => new Color(hex)
 const mixTo = (out, hex, t) => out.lerp(C(hex), Math.min(1, Math.max(0, t)))
@@ -280,8 +282,15 @@ function cookie() {
   return at(merge(list), 0, 0.2, 0, [0.1, 0, 0])
 }
 
-const BUILD = { leaf, crumb, seed, acorn, berry, mushroom, donut, cheese, melon, cake, cookie }
+const BUILD = { ...LARDER, leaf, crumb, seed, acorn, berry, mushroom, donut, cheese, melon, cake, cookie }
 const cache = {}
+// Gives the memory of a kind back (its zone was left).
+export function dropFood(type) {
+  for (const k of [type, `${type}:far`]) {
+    cache[k]?.dispose()
+    delete cache[k]
+  }
+}
 // far = the light version for pieces across the garden.
 export function foodGeometry(type, far = false) {
   const key = far ? `${type}:far` : type

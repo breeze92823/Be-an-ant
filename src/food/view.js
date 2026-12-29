@@ -1,8 +1,9 @@
 // All food on screen: lying around, carried, and flying into nests. One instanced mesh per kind.
 import { BackSide, Color, DynamicDrawUsage, Euler, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, Quaternion, Vector3 } from 'three'
-import { FOODS, FOOD_IDS, SPAWN_RULES } from '../game/data.js'
+import { FOODS, SPAWN_RULES } from '../game/data.js'
+import { ground } from '../area.js'
 import { foodSize } from '../game/rules.js'
-import { foodGeometry } from './models.js'
+import { dropFood, foodGeometry } from './models.js'
 import { foodMaterial } from './material.js'
 
 const FAR2 = 900 // m^2 (for a 1.7 m piece) from which the light model is used
@@ -25,23 +26,8 @@ export class FoodView {
     this.items = new Map()
     this.flying = []
     this.meshes = {}
-    const mat = foodMaterial()
-    for (const type of [...FOOD_IDS, ...FOOD_IDS.map((t) => `${t}:far`)]) {
-      const [kind, far] = type.split(':')
-      const max = FOODS[kind].count + EXTRA
-      const geo = foodGeometry(kind, !!far).clone()
-      const gold = new InstancedBufferAttribute(new Float32Array(max), 1)
-      gold.setUsage(DynamicDrawUsage)
-      geo.setAttribute('gold', gold)
-      const mesh = new InstancedMesh(geo, mat, max)
-      mesh.instanceMatrix.setUsage(DynamicDrawUsage)
-      mesh.castShadow = !far
-      mesh.receiveShadow = true
-      mesh.frustumCulled = false
-      mesh.count = 0
-      this.meshes[type] = { mesh, gold, max }
-      scene.add(mesh)
-    }
+    this.material = foodMaterial()
+    this.blobs = false
     // The outline of the piece in reach: its shape, a little fatter, inside out.
     this.outline = new Mesh(undefined, new MeshBasicMaterial({ color: new Color('#fffbe0'), side: BackSide, fog: false }))
     this.outline.material.onBeforeCompile = (s) => {
@@ -55,6 +41,39 @@ export class FoodView {
     this.target = null
   }
 
+  // The mesh of a kind, made when it is first seen; far = the light model.
+  kind(type, far) {
+    const key = far ? `${type}:far` : type
+    let k = this.meshes[key]
+    if (k) return k
+    const max = FOODS[type].trophy ? 8 : FOODS[type].count + EXTRA
+    const geo = foodGeometry(type, far).clone()
+    const gold = new InstancedBufferAttribute(new Float32Array(max), 1)
+    gold.setUsage(DynamicDrawUsage)
+    geo.setAttribute('gold', gold)
+    const mesh = new InstancedMesh(geo, this.material, max)
+    mesh.instanceMatrix.setUsage(DynamicDrawUsage)
+    mesh.castShadow = !far && !this.blobs
+    mesh.receiveShadow = true
+    mesh.frustumCulled = false
+    mesh.count = 0
+    this.scene.add(mesh)
+    return (this.meshes[key] = { mesh, gold, max, type })
+  }
+  // A new zone: kinds neither lying here nor carried by anybody are freed.
+  setZone(types, carried) {
+    const keep = new Set([...types, ...carried])
+    for (const [key, k] of Object.entries(this.meshes)) {
+      if (keep.has(k.type)) continue
+      this.scene.remove(k.mesh)
+      k.mesh.geometry.dispose()
+      k.mesh.dispose()
+      delete this.meshes[key]
+      dropFood(k.type)
+    }
+    this.outline.visible = false
+  }
+
   clear() {
     this.items.clear()
     this.flying.length = 0
@@ -64,7 +83,7 @@ export class FoodView {
   add(info, age) {
     const old = this.items.get(info.id)
     const size = foodSize(info.type, info.kg)
-    const it = { id: info.id, type: info.type, kg: info.kg, x: info.x, z: info.z, r: info.r, golden: !!info.g, size, t: old ? old.t : Math.min(age, 9), shake: 0, seed: (info.id * 0.618) % 1 }
+    const it = { id: info.id, type: info.type, kg: info.kg, x: info.x, y: ground(info.x, info.z), z: info.z, r: info.r, golden: info.g || 0, size, t: old ? old.t : Math.min(age, 9), shake: 0, seed: (info.id * 0.618) % 1 }
     this.items.set(info.id, it)
     return it
   }
@@ -85,7 +104,7 @@ export class FoodView {
   // Real shadows on fast machines, soft blobs (drawn by swarm.js) on phones.
   setShadows(real) {
     this.blobs = !real
-    for (const type of FOOD_IDS) this.meshes[type].mesh.castShadow = real
+    for (const [key, k] of Object.entries(this.meshes)) k.mesh.castShadow = real && !key.endsWith(':far')
   }
 
   write(type, golden, x, y, z, rx, ry, rz, sx, sy, sz) {
@@ -96,8 +115,8 @@ export class FoodView {
     const ahead = dx * c.fx + dz * c.fz
     if (ahead < -sx * 2 - 4) return
     const d2 = dx * dx + dz * dz
-    if (this.blobs && d2 < 3000) this.shade(x, z, sx * 2.5)
-    const k = this.meshes[d2 > FAR2 * (0.4 + sx * 0.35) ? `${type}:far` : type]
+    if (this.blobs && d2 < 3000) this.shade(x, z, sx * 2.5, ground(x, z))
+    const k = this.kind(type, d2 > FAR2 * (0.4 + sx * 0.35) && !FOODS[type].trophy)
     const i = k.mesh.count
     if (i >= k.max) return
     m4.compose(v.set(x, y, z), q.setFromEuler(e.set(rx, ry, rz, 'YXZ')), s3.set(sx, sy, sz))
@@ -119,7 +138,7 @@ export class FoodView {
       const u = Math.min(1, it.t / SPAWN_RULES.dropTime)
       const drop = u < 1 ? bounce(u) * 14 : 0
       const squash = u > 0.55 && u < 0.8 ? Math.sin(((u - 0.55) / 0.25) * Math.PI) * 0.28 : 0
-      const here = this.target === it
+      const here = this.target === it || (this.glow === it && !this.target)
       const wiggle = here ? Math.sin(t * 9 + it.seed * 6) * 0.05 : 0
       const shake = it.shake
       it.shake = 0
@@ -127,7 +146,7 @@ export class FoodView {
       const jy = shake ? Math.abs(Math.sin(t * 41)) * 0.12 * shake * it.size : 0
       const float = it.golden ? 0.35 + Math.sin(t * 2 + it.seed * 6) * 0.15 : 0
       const spin = it.golden ? t * 0.9 : 0
-      const y = 0.03 + drop + jy + float
+      const y = it.y + 0.03 + drop + jy + float
       const s = it.size * (here ? 1.04 : 1)
       const rx = wiggle + (shake ? Math.sin(t * 57) * 0.09 * shake : 0)
       const rz = wiggle * 0.8 + (shake ? Math.sin(t * 49 + 2) * 0.09 * shake : 0)
@@ -135,7 +154,7 @@ export class FoodView {
       const sy = s * (1 - squash)
       this.write(it.type, it.golden, it.x + jx, y, it.z, rx, it.r + spin, rz, sx, sy, sx)
       if (here) {
-        this.outline.geometry = foodGeometry(it.type)
+        this.outline.geometry = this.kind(it.type, false).mesh.geometry
         this.grow.value = 0.055 / it.size + 0.012
         this.outline.position.set(it.x + jx, y, it.z)
         this.outline.rotation.set(rx, it.r + spin, rz, 'YXZ')

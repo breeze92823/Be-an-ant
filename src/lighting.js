@@ -128,6 +128,8 @@ export function createLighting(scene, renderer, preset) {
 
   // --- Day/night blend ---
   let knobs = {}
+  let zone = 'day'
+  const moodNow = () => (zone === 'day' ? TIME_OF_DAY[knobs.timeOfDay] ?? TIME_OF_DAY.day : TIME_OF_DAY[zone] ?? TIME_OF_DAY.day)
   let night = 0 // 0..1 of the way from D to N
   let target = 0
   const dir = new Vector3()
@@ -161,8 +163,8 @@ export function createLighting(scene, renderer, preset) {
     if (knobs.skyColor) skyMaterial.uniforms.bottom.value.lerp(c.set(knobs.skyColor), 0.3)
     if (knobs.fogColor) scene.fog.color.lerp(c.set(knobs.fogColor), 0.85)
     const dense = 1 + (knobs.fogDensity ?? 0) * 4
-    scene.fog.near = FOG.near / dense
-    scene.fog.far = FOG.far / dense
+    scene.fog.near = (N.fog?.[0] ?? FOG.near) / dense
+    scene.fog.far = (N.fog?.[1] ?? FOG.far) / dense
     if (knobs.lightTint) sun.color.lerp(c.set(knobs.lightTint), 0.7)
     sun.intensity *= knobs.lightIntensity ?? 1
     hemi.intensity *= 0.7 + 0.3 * (knobs.lightIntensity ?? 1) // dark events stay playable
@@ -174,10 +176,18 @@ export function createLighting(scene, renderer, preset) {
   const snap = new Vector3()
   return {
     sun,
+    // The light of a zone. An event's time of day only changes the outdoor zones.
+    setZone(name) {
+      zone = name
+      D = N = moodNow()
+      night = target = 0
+      apply()
+      bakeEnvironment(0)
+    },
     // Event looks { skyColor, fogColor, fogDensity, lightTint, lightIntensity, timeOfDay }.
     setKnobs(next) {
       knobs = next
-      const mood = TIME_OF_DAY[next.timeOfDay] ?? TIME_OF_DAY.day
+      const mood = moodNow()
       if (mood !== N) {
         D = N
         N = mood

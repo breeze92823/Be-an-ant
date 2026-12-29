@@ -85,7 +85,7 @@ test('everyone always has four pieces they can lift near their plot', () => {
     assert.ok(n >= 4, `${p.id} has ${n}`)
   }
   for (const f of g.sim.foods.values()) if (!f.extra) assert.ok(!g.sim.blocked(f.x, f.z, 0), `${f.type} inside something`)
-  assert.ok(g.sim.foods.size < 72 + 40, `food does not pile up (${g.sim.foods.size})`)
+  assert.ok(g.sim.foods.size < 65 + 40, `food does not pile up (${g.sim.foods.size})`)
 })
 test('one player alone can lift the treat, and is paid once', () => {
   const g = room()
@@ -126,13 +126,13 @@ test('a team brings food home alone and is paid once, wherever the player is', (
   const g = colony(5)
   const f = g.lift('crumb', 8)
   assert.deepEqual([g.p.loads.length, g.p.hauls.length], [0, 1])
-  assert.equal(g.sim.freeAnts(g.p), 4, 'its two ants are busy')
+  assert.equal(g.sim.freeCrew(g.p).plain, 3, 'its two ants are busy')
   const h = g.p.hauls[0]
   g.wait((h.end - h.at) / 1000 - 1)
   assert.equal(g.p.profile.cookies, 0, 'not before they arrive')
   g.wait(1.5)
   assert.equal(g.p.hauls.length, 0)
-  assert.equal(g.sim.freeAnts(g.p), 6)
+  assert.equal(g.sim.freeCrew(g.p).plain, 5)
   assert.equal(g.p.profile.index.crumb.n, 1)
   assert.equal(g.of('deliver').length, 1)
   assert.ok(g.of('deliver')[0].msg.team && !g.sim.foods.has(f.id))
@@ -161,7 +161,7 @@ test('the player carries what the followers can not lift alone', () => {
   busy.lift('seed', 20)
   assert.equal(busy.of('no').at(-1).msg.why, 'busy')
   busy.lift('acorn', 50)
-  assert.deepEqual([busy.of('no').at(-1).msg.why, busy.of('no').at(-1).msg.need], ['heavy', 5])
+  assert.deepEqual([busy.of('no').at(-1).msg.why, busy.of('no').at(-1).msg.need, busy.of('no').at(-1).msg.ants], ['heavy', 25, 5])
 })
 test('respawning and dropping leave a team alone; its ants can not join the Team Lift', () => {
   const g = colony(10)
@@ -169,7 +169,7 @@ test('respawning and dropping leave a team alone; its ants can not join the Team
   Object.assign(g.p, { x: 0, z: 22 })
   g.lift('seed', 20)
   g.sim.handle('a', 'treat', { on: true })
-  assert.equal(g.sim.treat.team.get('a'), 7)
+  assert.equal(g.sim.treat.team.get('a'), 35)
   g.sim.handle('a', 'treat', { on: false })
   g.sim.handle('a', 'drop')
   g.sim.handle('a', 'home')

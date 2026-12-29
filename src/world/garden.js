@@ -16,7 +16,7 @@ const { half } = AREA
 
 // --- Dirt wall: a bulging face with strata, stones and roots, and a grass lip hanging over it -----------------
 // `from` = where this piece sits along the whole wall, so neighbours meet without a seam.
-function dirtWall(length, seed, from) {
+export function dirtWall(length, seed, from) {
   const rand = mulberry32(seed)
   const n0 = Math.floor(seed / 20) * 50 + from
   const list = []
@@ -86,7 +86,7 @@ function picket(rand) {
   paint(g, (x, y, z, nx, ny, nz, out) => out.setRGB(1.62 * tone, 1.66 * tone, 1.8 * tone).multiplyScalar(0.62 + 0.38 * Math.min(1, y / 6) + noise(x * 2, y * 0.25) * 0.02))
   return g
 }
-function fence(length, seed, gap = null) {
+export function fence(length, seed, gap = null) {
   const rand = mulberry32(seed)
   const list = []
   const step = 4.1
@@ -107,8 +107,8 @@ function fence(length, seed, gap = null) {
   return list
 }
 
-// The closed double gate to the next area, with a hanging sign.
-function gate() {
+// The old closed gate's posts now frame the gap in the fence.
+export function gate() {
   const list = []
   for (const s of [-1, 1]) {
     const post = block(2.6, 21, 2.6, 0.4)
@@ -116,13 +116,12 @@ function gate() {
     list.push(at(post, s * 11.4, 10, 0))
     const cap = paint(smooth(sphere(1.9, 12, 8)), '#ffc93c')
     list.push(at(cap, s * 11.4, 21.6, 0))
-    for (let i = 0; i < 4; i++) {
+    for (let i = 2; i < 4; i++) {
       const b = block(2.35, 14.5 - Math.abs(i - 1.5) * 0.4, 0.7, 0.18)
       paint(b, gradient(i % 2 ? '#a86f3f' : '#b97d49', i % 2 ? '#c08850' : '#cd9559', -7, 7))
       list.push(at(b, s * (1.35 + i * 2.5), 7.6, 0))
     }
-    for (const y of [3.4, 11.6]) list.push(at(paint(block(10, 1.3, 0.6, 0.2), '#80502c'), s * 5.1, y, -0.6))
-    list.push(at(paint(cyl(0.5, 0.5, 0.9, 10), '#4a4f5c'), s * 0.9, 7.5, -0.9, [Math.PI / 2, 0, 0]))
+    for (const y of [3.4, 11.6]) list.push(at(paint(block(5, 1.3, 0.6, 0.2), '#80502c'), s * 7.8, y, -0.6))
   }
   const beam = paint(block(26, 1.8, 1.8, 0.35), '#8a5a34')
   list.push(at(beam, 0, 19.4, 0))
@@ -131,7 +130,7 @@ function gate() {
 
 // --- Things lying around ------------------------------------------------------------------------------------------
 export const LOG_R = 1.15
-function log(len, seed) {
+export function log(len, seed) {
   const rand = mulberry32(seed)
   const g = smooth(cyl(LOG_R, LOG_R * 0.86, len, 11, 10, true))
   displace(g, (v) => {
@@ -159,7 +158,7 @@ function log(len, seed) {
   return at(merge(list), 0, LOG_R * 0.82, 0, [0, 0, Math.PI / 2])
 }
 
-function burrow(seed) {
+export function burrow(seed) {
   const list = []
   const hill = smooth(sphere(6, 18, 10))
   displace(hill, (v) => {
@@ -211,7 +210,7 @@ function wateringCan() {
   return at(merge(list), 0, 4.5, -3, [Math.PI / 2, 0, 0.12])
 }
 
-function flowerPot(seed) {
+export function flowerPot(seed) {
   const list = []
   const pot = lathe([[0, 0], [3.6, 0], [4.9, 7.4], [5.5, 7.4], [5.6, 9.2], [4.9, 9.3], [4.7, 7.9], [0, 7.6]], 24)
   paint(pot, (x, y, z, nx, ny, nz, out) => out.set('#c85a2c').lerp(new Color('#ee8a50'), Math.min(1, y / 9)).multiplyScalar(ny > 0.5 && Math.hypot(x, z) < 4.8 ? 0.35 : 1))
@@ -226,7 +225,7 @@ function flowerPot(seed) {
   return merge(list)
 }
 
-function rock(s, seed) {
+export function rock(s, seed) {
   const g = stone(2 * s, mulberry32(seed), 1, 0.75)
   paint(g, (x, y, z, nx, ny, nz, out) => out.set('#77727f').lerp(new Color('#b9b4c2'), Math.max(0, ny * 0.7 + 0.3)))
   const moss = smooth(sphere(1.5 * s, 10, 6))
@@ -266,7 +265,7 @@ function house() {
   return merge(list)
 }
 // Round hedges, flower balls and hills that fill the horizon.
-function backdrop() {
+export function backdrop() {
   const rand = mulberry32(99)
   const list = []
   for (let i = 0; i < 26; i++) {
@@ -293,7 +292,7 @@ function backdrop() {
   }
   return merge(list)
 }
-function clouds() {
+export function clouds() {
   const rand = mulberry32(2024)
   const list = []
   for (let i = 0; i < 13; i++) {
@@ -313,7 +312,7 @@ function clouds() {
 }
 
 // --- Assembly --------------------------------------------------------------------------------------------------------
-export function buildGarden(scene) {
+export function buildGarden() {
   // { x, z, geo, cast }: cut into chunks below. Only tall things cast shadows; stones, wild grass, walls and
   // the fence would cost a second drawing for nothing you can see.
   const parts = []
@@ -434,16 +433,17 @@ export function buildGarden(scene) {
     mesh.matrixAutoUpdate = false
     root.add(mesh)
   }
-  const far = new Mesh(merge([backdrop(), at(house(), half.x + 95, 0, -10, [0, -Math.PI / 2, 0])]), farMaterial)
+  return root
+}
+// Hills, the house and clouds behind every outdoor zone: made once and kept.
+export function buildFar() {
+  const root = new Group()
+  const far = new Mesh(backdrop(), farMaterial)
+  root.house = new Mesh(at(house(), half.x + 95, 0, -10, [0, -Math.PI / 2, 0]), farMaterial)
   const sky = new Mesh(clouds(), new MeshLambertMaterial({ vertexColors: true, emissive: '#bcd8f2', emissiveIntensity: 0.55, fog: false }))
-  root.add(far, sky)
-  scene.add(root)
-  return {
-    root,
-    update(t) {
-      sky.rotation.y = t * 0.0016
-    },
-  }
+  root.add(far, root.house, sky)
+  root.update = (t) => (sky.rotation.y = t * 0.0016)
+  return root
 }
 
 // --- Solids ------------------------------------------------------------------------------------------------------------

@@ -2,7 +2,8 @@
 // each carried load floats, who stands under it, and ants rushing to something being lifted. Cheap steering,
 // no physics. Teams (hauls) carry food home on their own way, apart from the player's line. Positions live in
 // typed arrays that swarm.js copies into instance buffers.
-import { HAUL } from '../game/data.js'
+import { ANTS, HAUL } from '../game/data.js'
+import { ground } from '../area.js'
 import { alongRoute } from '../game/route.js'
 
 const STEP = 0.35 // m between trail points
@@ -32,7 +33,9 @@ export class Colony {
       this.seed[i] = ((i * 7919) % 997) / 997
       this.phase[i] = this.seed[i] * TAU
     }
-    this.count = 0 // ants drawn
+    this.count = 0 // plain ants drawn: the bodies 0 .. count - 1
+    this.special = [] // bodies of the special ants, from the last one down: { i, u, k, s }
+    this.crown = 1 // how big the special ones are drawn (a drink's pop)
     this.line = [] // ants with the player, front first: loads take the first ones, returning teams join the end
     this.hauls = [] // teams on their way home: { id, radius, ants, crew, points, length, at, speed, x, y, z, yaw, tilt, t }
     this.total = 0 // ants owned
@@ -69,15 +72,67 @@ export class Colony {
     this.ready = true
   }
 
-  setCount(total, cap) {
-    this.total = total
-    const before = this.count
-    const n = (this.count = Math.min(total, cap, MAX_ANTS))
-    if (n < before) {
-      this.line = this.line.filter((i) => i < n)
-      for (const l of this.hauls) l.crew = l.crew.filter((i) => i < n)
+  // ants = owned, team = [[u, kind, stars], ...] of the equipped special ones, cap = most bodies drawn.
+  setCrew(ants, team, cap) {
+    this.total = ants
+    // Special ones keep their body while they stay in the team.
+    const stay = new Set(team.map((a) => a[0]))
+    const gone = this.special.filter((s) => !stay.has(s.u))
+    if (gone.length) {
+      this.special = this.special.filter((s) => stay.has(s.u))
+      this.forget((i) => gone.some((s) => s.i === i))
     }
-    for (let i = before; i < n; i++) this.line.push(i)
+    for (const [u, k, s] of team) {
+      const known = this.special.find((x) => x.u === u)
+      if (known) known.s = s
+      else {
+        let i = MAX_ANTS - 1
+        while (this.special.some((x) => x.i === i)) i--
+        this.special.push({ i, u, k, s })
+        if (this.ready) {
+          // Comes out beside the first one.
+          const at = this.line[0] ?? 0
+          this.x[i] = this.x[at]
+          this.z[i] = this.z[at]
+          this.y[i] = this.y[at]
+        }
+        this.line.unshift(i)
+      }
+    }
+    const takes = team.reduce((n, a) => n + ANTS[a[1]].takes, 0)
+    const before = this.count
+    const n = (this.count = Math.max(0, Math.min(ants - takes, cap - team.length, MAX_ANTS - team.length)))
+    if (n < before) this.forget((i) => i >= n && i < before)
+    for (let i = before; i < n; i++) {
+      if (this.ready && this.line.length) {
+        const at = this.line[this.line.length - 1]
+        this.x[i] = this.x[at]
+        this.z[i] = this.z[at]
+        this.y[i] = this.y[at]
+        this.hop[i] = 1
+      }
+      this.line.push(i)
+    }
+  }
+  forget(test) {
+    this.line = this.line.filter((i) => !test(i))
+    for (const l of this.hauls) l.crew = l.crew.filter((i) => !test(i))
+  }
+  isSpecial(i) {
+    return i >= this.count
+  }
+  // Takes the bodies of a load out of the line: so many plain ones, and the named special ones.
+  pick(load, from) {
+    const out = []
+    const want = new Set(this.special.filter((s) => load.sp.includes(s.u)).map((s) => s.i))
+    let plain = load.ants
+    for (let k = from; k < this.line.length; k++) {
+      const i = this.line[k]
+      if (this.isSpecial(i) ? want.has(i) : plain > 0 && plain--) out.push(i)
+    }
+    const set = new Set(out)
+    this.line = this.line.filter((i) => !set.has(i))
+    return out
   }
   // A newborn jumps out of the nest at (x, z).
   hatchFrom(x, z) {
@@ -89,7 +144,11 @@ export class Colony {
   }
 
   addLoad(load, from) {
-    this.loads.push({ ...load, x: from.x, y: 0, z: from.z, yaw: from.r ?? 0, tilt: 0, t: 0, fx: from.x, fz: from.z, fr: from.r ?? 0 })
+    // Its crew stands at the front of the line, behind the crews of what is carried already.
+    const at = this.loads.reduce((n, l) => n + l.under, 0)
+    const crew = this.pick(load, at)
+    this.line.splice(at, 0, ...crew)
+    this.loads.push({ ...load, under: crew.length, x: from.x, y: from.y ?? 0, z: from.z, yaw: from.r ?? 0, tilt: 0, t: 0, fx: from.x, fy: from.y ?? 0, fz: from.z, fr: from.r ?? 0 })
   }
   removeLoad(id) {
     const i = this.loads.findIndex((l) => l.id === id)
@@ -104,9 +163,8 @@ export class Colony {
   // `from` = where it lay; `now` = server ms, to find a team that is already under way.
   addHaul(load, way, from, now) {
     // The first ants that carry nothing: those already round the food.
-    const busy = this.loads.reduce((n, l, k) => n + Math.max(0, l.ants - (k === 0 ? 1 : 0)), 0)
-    const crew = this.line.splice(Math.min(busy, this.line.length), load.ants)
-    const l = { ...load, ...way, crew, x: from.x, y: 0, z: from.z, yaw: from.r ?? 0, tilt: 0, t: 0, tx: 0, tz: 1 }
+    const crew = this.pick(load, this.loads.reduce((n, l) => n + l.under, 0))
+    const l = { ...load, ...way, crew, x: from.x, y: 0, z: from.z, floor: ground(from.x, from.z), yaw: from.r ?? 0, tilt: 0, t: 0, tx: 0, tz: 1 }
     this.hauls.push(l)
     if (now - way.at > 2000) {
       l.t = 9
@@ -192,7 +250,7 @@ export class Colony {
       let ty
       let tz
       let yaw
-      const mine = Math.max(0, l.ants - (k === 0 ? 1 : 0))
+      const mine = l.under
       if (k === 0 && l.radius <= OVERHEAD) {
         tx = h.x - Math.sin(h.yaw) * 0.1 + Math.sin(h.yaw) * 0.5
         tz = h.z - Math.cos(h.yaw) * 0.1 + Math.cos(h.yaw) * 0.5
@@ -212,14 +270,13 @@ export class Colony {
       const e = 1 - (1 - u) ** 3
       l.x = l.fx + (tx - l.fx) * e
       l.z = l.fz + (tz - l.fz) * e
-      l.y = ty * e + Math.sin(u * Math.PI) * (1 + l.radius * 0.4)
+      l.y = l.fy + (ty - l.fy) * e + Math.sin(u * Math.PI) * (1 + l.radius * 0.4)
       const d = Math.atan2(Math.sin(yaw - l.yaw), Math.cos(yaw - l.yaw))
       l.yaw += d * (1 - Math.exp(-7 * dt))
       const beat = Math.min(1, h.speed / 8)
       l.y += Math.abs(Math.sin(t * 9.5 + k)) * 0.09 * beat
       l.tilt = Math.sin(t * 9.5 + k) * (0.05 + 0.03 / (0.5 + l.radius)) * beat
       l.first = next
-      l.under = mine
       next += mine
     })
 
@@ -231,14 +288,15 @@ export class Colony {
       this.place(l, now)
       const moving = Math.hypot(l.x - x, l.z - z) > 1e-4 ? 1 : 0
       const u = clamp(l.t / 0.5, 0, 1)
-      l.y = ANT_TOP * (1 - (1 - u) ** 3) + Math.sin(u * Math.PI) * (1 + l.radius * 0.4) + Math.abs(Math.sin(t * 9.5 + k)) * 0.09 * moving
+      l.floor += (ground(l.x, l.z) - l.floor) * (1 - Math.exp(-12 * dt))
+      l.y = l.floor + ANT_TOP * (1 - (1 - u) ** 3) + Math.sin(u * Math.PI) * (1 + l.radius * 0.4) + Math.abs(Math.sin(t * 9.5 + k)) * 0.09 * moving
       l.tilt = Math.sin(t * 9.5 + k) * (0.05 + 0.03 / (0.5 + l.radius)) * moving
       const yaw = Math.atan2(l.tx, l.tz)
       l.yaw += Math.atan2(Math.sin(yaw - l.yaw), Math.cos(yaw - l.yaw)) * (1 - Math.exp(-7 * dt))
       l.crew.forEach((i, j) => {
         const r = l.crew.length === 1 ? 0 : Math.sqrt((j + 0.5) / l.crew.length) * l.radius * 0.86
         const a = j * 2.39996
-        this.step(i, dt, l.x + Math.cos(a) * r, 0, l.z + Math.sin(a) * r, l.yaw, l.speed * 1.45 + 8)
+        this.step(i, dt, l.x + Math.cos(a) * r, l.floor, l.z + Math.sin(a) * r, l.yaw, l.speed * 1.45 + 8)
       })
     })
 
@@ -276,15 +334,15 @@ export class Colony {
           if (l.t < 0.5) ty = h.y
           face = l.yaw
         }
-      } else if (this.rush && i - next < this.rush.ants - 1) {
+      } else if (this.rush && i - next < this.rush.ants) {
         const r = this.rush
         const j = i - next
         const ring = Math.max(6, r.ants)
-        const ang = ((j + 0.5) / Math.min(ring, Math.max(1, r.ants - 1))) * TAU + 0.6
+        const ang = ((j + 0.5) / Math.min(ring, Math.max(1, r.ants))) * TAU + 0.6
         const rad = r.radius * (0.75 + (j % 3) * 0.2) + 0.55
         tx = r.x + Math.cos(ang) * rad
         tz = r.z + Math.sin(ang) * rad
-        ty = h.y
+        ty = ground(tx, tz) + (r.climb ? Math.max(0, Math.sin(t * 9 + j * 1.7)) * r.climb : 0)
         face = Math.atan2(r.x - tx, r.z - tz)
       } else {
         const j = i - next
@@ -323,7 +381,7 @@ export class Colony {
       const u = this.hop[i]
       this.x[i] = this.hopX[i] + (tx - this.hopX[i]) * Math.min(0.5, u * 0.5)
       this.z[i] = this.hopZ[i] + (tz - this.hopZ[i]) * Math.min(0.5, u * 0.5)
-      this.y[i] = 0.8 * (1 - u) + Math.sin(u * Math.PI) * 3
+      this.y[i] = ty + 0.8 * (1 - u) + Math.sin(u * Math.PI) * 3
       this.yaw[i] += dt * 9 * (1 - u)
       return
     }

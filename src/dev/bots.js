@@ -16,6 +16,7 @@ export function addBots(sim, n, ants) {
     const own = Object.entries(wears[i % 5]).map(([s, id]) => `${s}:${id}`)
     const profile = { level, ants: ants || level * 4, own, wear: wears[i % 5], up: { strength: i % 6, speed: 1, loads: i % 3 }, stats: { delivered: 9 } }
     const id = `bot${i}`
+    if (ants >= 40) Object.assign(profile, { v: 2, sp: ['honeypot', 'rainbow', 'soda', 'galaxy'].map((k, u) => ({ u: u + 1, k })), team: [1, 2, 3, 4] })
     sim.join(id, { profile, name: ['Pip', 'Biscuit', 'Nutmeg', 'Clover', 'Waffles'][i % 5], look: localLook(i + 1) })
     bots.push({ id, wait: i })
   }
@@ -36,8 +37,8 @@ export function addBots(sim, n, ants) {
       if (!p.loads.length) {
         let f = sim.foods.get(b.food)
         if (!f || f.by) {
-          const ask = { free: sim.freeAnts(p), carrying: false, busy: !!sim.treat?.team.has(b.id), teams: p.hauls.length }
-          const list = [...sim.foods.values()].filter((x) => !x.by && R.liftPlan(p.profile, { ...ask, need: R.antsFor(x.kg, R.strength(p.profile)) }).how).sort((a, c) => c.kg / (20 + Math.hypot(c.x - p.x, c.z - p.z)) - a.kg / (20 + Math.hypot(a.x - p.x, a.z - p.z)))
+          const ask = { crew: sim.freeCrew(p), carrying: false, teams: p.hauls.length }
+          const list = [...sim.foods.values()].filter((x) => !x.by && R.liftPlan(p.profile, { ...ask, kg: x.kg }).how).sort((a, c) => c.kg / (20 + Math.hypot(c.x - p.x, c.z - p.z)) - a.kg / (20 + Math.hypot(a.x - p.x, a.z - p.z)))
           f = list[0]
           b.food = f?.id
         }

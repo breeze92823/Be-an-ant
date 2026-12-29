@@ -36,6 +36,7 @@ export const PLAYER_DIMS = { radius: 0.8, height: 1.9 } // capsule the character
 // --- Look ------------------------------------------------------------------
 export const RENDER = { exposure: 1.0 }
 export const FOG = { near: 130, far: 520 }
+const mood = (zenith, horizon, sunColor, sunIntensity, sunElevation, sunAzimuth, hemiSky, hemiGround, hemiIntensity, fog) => ({ zenith, horizon, sunColor, sunIntensity, sunElevation, sunAzimuth, hemiSky, hemiGround, hemiIntensity, envIntensity: 0.35, stars: 0, exposure: 1, fog })
 // The moods lighting.js blends between (the timeOfDay event knob).
 export const TIME_OF_DAY = {
   transition: 4, // s to blend day <-> night
@@ -67,6 +68,16 @@ export const TIME_OF_DAY = {
     stars: 0.12,
     exposure: 1.02,
   },
+  // --- The zones beyond the yard (setZone in lighting.js) ---
+  pond: mood('#3fa8e8', '#d4f4ff', '#fff6d8', 2.7, 46, 20, '#d8f4ff', '#7fb8a0', 1.6),
+  blossom: mood('#7fb8ff', '#ffe0f0', '#fff0e0', 2.7, 50, 40, '#ffe4f4', '#d8a0b8', 1.6),
+  cave: mood('#120c1a', '#2a1c26', '#ffd8a8', 1.0, 70, 10, '#a89ad0', '#8a6448', 2.5, [38, 130]),
+  shed: mood('#7a5a3a', '#c89a68', '#ffe0a8', 2.3, 48, -40, '#fff0d8', '#a87a50', 1.45, [70, 240]),
+  indoor: mood('#f0dcb8', '#f4e4c8', '#fff0d0', 2.1, 58, 30, '#fff8ec', '#d8b890', 1.75, [90, 300]),
+  basement: mood('#2f4858', '#5a7888', '#e0f4ff', 1.7, 62, -20, '#b8dcf0', '#5a7080', 1.6, [55, 190]),
+  moon: mood('#1a1840', '#3a3468', '#c0d0ff', 1.6, 40, 0, '#9aa0e8', '#5a4a78', 1.75, [55, 190]),
+  kitchen: mood('#dfeef4', '#f4faff', '#fff6e0', 2.3, 56, 40, '#ffffff', '#e0d0b8', 1.7, [90, 320]),
+  ice: mood('#a8dcf8', '#e4f6ff', '#f0faff', 2.0, 60, 10, '#e8f8ff', '#a8d0e8', 1.75, [60, 210]),
   night: {
     zenith: '#0d1a45',
     horizon: '#4a5fa8',
@@ -101,7 +112,7 @@ export const MATERIAL_PBR = {
 export const GRAPHICS_PRESETS = {
   Low: { shadows: false, shadowMap: 512, antialias: false, dpr: 1, bloom: false, particles: 0.4, lawn: 500, followers: 25, near: 12 },
   Medium: { shadows: true, shadowMap: 1024, antialias: false, dpr: 1.35, bloom: false, particles: 0.65, lawn: 700, followers: 32, near: 12 },
-  High: { shadows: true, shadowMap: 2048, antialias: true, dpr: 1.75, bloom: true, particles: 1, lawn: 4000, followers: 100, near: 26 },
+  High: { shadows: true, shadowMap: 2048, antialias: true, dpr: 1.75, bloom: true, particles: 1, lawn: 3000, followers: 100, near: 17 },
   Ultra: { shadows: true, shadowMap: 4096, antialias: true, dpr: 2, bloom: true, particles: 1, lawn: 7000, followers: 100, near: 60 },
 }
 export const DETAIL = { phone: 0.46 } // segments of every built model on phones, against desktop

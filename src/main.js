@@ -1,17 +1,20 @@
 import { Clock, NeutralToneMapping, PCFSoftShadowMap, PerspectiveCamera, Scene, SRGBColorSpace, WebGLRenderer } from 'three'
-import { AREA, CAMERA, COARSE_POINTER, DETAIL, graphicsPreset, RENDER } from './config.js'
+import { CAMERA, COARSE_POINTER, DETAIL, graphicsPreset, RENDER } from './config.js'
 import * as bloxity from './bloxity.js'
-import { allowLock, install as installInput, inputState, onKey, releaseAll } from './input.js'
+import { allowLock, freeze, install as installInput, inputState, onKey, releaseAll } from './input.js'
 import { installTouch } from './touch.js'
 import { createPlayerBody, interpolate as interpolatePlayer, player, resetPlayer } from './player.js'
-import { getYaw, setCameraSensitivity, syncYawToPlayer, update as updateCamera } from './camera.js'
-import { initPhysics, stepPhysics } from './physics.js'
+import { getYaw, setYaw, setCameraSensitivity, syncYawToPlayer, update as updateCamera } from './camera.js'
+import { initPhysics, stepPhysics, world as physicsWorld } from './physics.js'
 import { createLighting } from './lighting.js'
 import { createPostFx } from './postfx.js'
 import { uniforms } from './world/materials.js'
 import { setDetail } from './world/geo.js'
-import { buildGround, createLawn } from './world/ground.js'
-import { buildGarden, gardenColliders } from './world/garden.js'
+import { createLawn } from './world/ground.js'
+import { World } from './world/zone.js'
+import { FoeView } from './foes/view.js'
+import { createScenes } from './scenes.js'
+import { ground, here } from './area.js'
 import { Plots } from './world/plots.js'
 import { createTreat } from './world/treat.js'
 import { Swarm } from './ant/swarm.js'
@@ -21,7 +24,7 @@ import { createFlyCookies } from './fx/flycookies.js'
 import { createArrow } from './fx/arrow.js'
 import { createLife } from './fx/life.js'
 import { audio } from './audio/audio.js'
-import { BOARDS } from './game/data.js'
+import { BOARDS, EGGS, FOES } from './game/data.js'
 import { Labels } from './ui/labels.js'
 import { createHud } from './ui/hud.js'
 import { createWindows } from './ui/windows.js'
@@ -105,11 +108,8 @@ bloxity.init({ boards: BOARDS })
 bloxity.loadingStep('Digging tunnels')
 await initPhysics()
 lighting = createLighting(scene, renderer, preset)
-buildGround(scene)
 lawn = createLawn(scene, 7000)
 bloxity.loadingStep('Growing the garden')
-const garden = buildGarden(scene)
-gardenColliders()
 const plots = new Plots(scene)
 document.fonts?.load?.('700 40px Fredoka').then(() => plots.redraw()).catch(() => {})
 createPlayerBody()
@@ -120,11 +120,15 @@ foods = new FoodView(scene)
 const treat = createTreat(scene)
 const arrow = createArrow(scene)
 const life = createLife(scene, fx)
+const foes = new FoeView(scene)
+const scenes = createScenes({ audio })
+const world = new World(scene, { plots, treat, life, lawn, lighting })
+world.load('garden')
 
 // --- Interface ---------------------------------------------------------------
 let windows = null
 hud = createHud({ onOpen: (id) => windows.show(id) })
-const touch = installTouch({ onDrop: () => client.drop() })
+const touch = installTouch({ onDrop: () => client.drop(), onSecond: () => client.second() })
 bloxity.onReservedAreas((areas) => hud.setAreas(areas))
 let landed = 0
 const fly = createFlyCookies(hud, (amount, i) => {
@@ -135,7 +139,17 @@ const fly = createFlyCookies(hud, (amount, i) => {
 })
 
 client = createClient({
-  scene, camera, plots, foods, swarm, hud, fx, fly, audio, labels, arrow, life, treat, touch,
+  scene, camera, plots, foods, swarm, hud, fx, fly, audio, labels, arrow, life, treat, touch, world, foes, scenes,
+  foeName: (k) => FOES[k].name,
+  // Something waits for a player who comes back.
+  welcomeBack(me) {
+    if (!me.away) return
+    const h = Math.max(1, Math.round(me.away.h))
+    hud.card({ icon: 'cookie', title: 'Welcome back!', text: `Your ants gathered ${short(me.away.c)} Cookies in ${h} hour${h > 1 ? 's' : ''}`, go: 'Collect', stay: true }, () => {
+      client.send('collect')
+      hud.closeCard()
+    })
+  },
   windows: () => windows,
   followers: () => preset.followers,
   onKnobs(k) {
@@ -154,6 +168,28 @@ client = createClient({
 const videos = createVideos({ client, hud, audio, windows: () => windows, online: () => client.state.link?.mode === 'online' })
 windows = createWindows({
   me: () => client.state.me,
+  zone: () => here.area.id,
+  say: (text) => hud.say(text, 'bad'),
+  way: (q) => client.showWay(q),
+  wayZone: (z) => (client.state.want = { until: performance.now() + 60000, spot: { zone: z, food: null } }),
+  travel: (z) => client.journey.travel(z),
+  hatch(egg, n, auto) {
+    const J = client.journey.state
+    const once = () => client.send('egg', { id: egg, n, at: client.state.me.stats.eggs })
+    J.auto = auto
+    once()
+    if (!auto) return
+    // Goes on until something is pressed, the Cookies run out, or the player walks away.
+    const stop = () => {
+      J.auto = false
+      clearInterval(timer)
+    }
+    const timer = setInterval(() => {
+      if (!J.auto || client.state.me.cookies < EGGS[egg].price || client.state.me.sp.length >= 150 || here.area.id !== EGGS[egg].zone || Math.hypot(inputState.move.x, inputState.move.z) > 0.1) return stop()
+      if (!scenes.on) once()
+    }, 2300)
+    setTimeout(() => window.addEventListener('pointerdown', stop, { once: true }), 400)
+  },
   now: () => client.serverNow(),
   send: client.send,
   sound: (name) => audio.play(name, { vol: 0.6 }),
@@ -173,7 +209,9 @@ windows = createWindows({
 installInput(() => bloxity.showMenu(), renderer.domElement, () => windows.close())
 onKey('KeyQ', () => client.drop())
 onKey('KeyR', () => client.home())
-for (const [key, id] of [['Digit1', 'shop'], ['Digit2', 'index'], ['Digit3', 'gift']]) onKey(key, () => windows.show(id))
+for (const [key, id] of [['Digit1', 'shop'], ['Digit2', 'quests'], ['Digit3', 'index'], ['Digit4', 'gift'], ['KeyB', 'bag'], ['KeyT', 'ants']]) onKey(key, () => !hud.buttons[id].hidden && windows.show(id))
+onKey('KeyF', () => client.second())
+onKey('KeyO', () => client.oddsHere())
 bloxity.onPlayerEvent(async (event, data) => {
   if (event === 'respawn_request') client.home()
   else if (event === 'pointer_lock_changed') allowLock(data !== false)
@@ -191,7 +229,7 @@ bloxity.onChat((m) => {
 })
 // An ad: hands off the controls and silence; the garden, and what is being carried, go on.
 bloxity.onBreak((on) => {
-  inputState.frozen = on
+  freeze('ad', on)
   releaseAll()
   audio.pause('ad', on)
   if (on) {
@@ -237,17 +275,18 @@ function frame() {
   const t = clock.elapsedTime
   if (lost) return
   quality.frame(raw)
-  stepPhysics(dt)
+  const slow = dt * client.pace(dt)
+  stepPhysics(slow)
   interpolatePlayer()
   uniforms.uTime.value = t % 3600
   const p = player.renderPosition
   uniforms.uFocus.value.set(p.x, p.y + 1.2, p.z)
   updateCamera(camera, dt)
   camera.updateMatrixWorld()
-  client.update(dt, t)
-  garden.update(t)
+  scenes.update(dt)
+  client.update(slow, t)
   plots.update(dt, t, camera)
-  fx.update(dt, t)
+  fx.update(slow, t)
   fly.update(dt)
   labels.update(camera, t)
   lighting.update(dt, p)
@@ -287,7 +326,8 @@ async function devTools(sim) {
     const p = sim.players.get('me')
     p.x = x
     p.z = z
-    resetPlayer({ x, y: 0.05, z }, f)
+    p.y = ground(x, z)
+    resetPlayer({ x, y: p.y + 0.05, z }, f)
     syncYawToPlayer()
   }
   // Waits while the game runs; `each` is called every frame and ends the wait by returning true. Browsers slow
@@ -325,7 +365,7 @@ async function devTools(sim) {
       d = Math.hypot(dx, dz)
       if (d < near) return true
       // Round big things in the way.
-      for (const o of AREA.props) {
+      for (const o of here.area.props) {
         if (!o.r) continue
         const ox = o.x - player.position.x
         const oz = o.z - player.position.z
@@ -374,5 +414,6 @@ async function devTools(sim) {
     await fetch(`http://127.0.0.1:8765/${name}.jpg`, { method: 'POST', body: blob })
     return stats
   }
-  window.__game = { sim, client, player, scene, renderer, camera, quality, plots, foods, swarm, hud, windows, audio, fx, treat, info, inputState, cheat, teleport, shot, go, use, pump }
+  window.__game = { sim, client, player, scene, renderer, camera, quality, plots, foods, swarm, hud, windows, audio, fx, treat, world, foes, scenes, labels, here, info, inputState, cheat, teleport, shot, go, use, pump, yaw: getYaw, turn: (a) => setYaw(a), colliders: () => physicsWorld.colliders.len() }
+  if (sim && q.has('tour')) window.T = (await import('./dev/tour.js')).createTour(window.__game)
 }

@@ -4,6 +4,7 @@ import { Hero } from './ant/hero.js'
 import { Colony } from './ant/colony.js'
 import { acquireLook, releaseLook } from './ant/look.js'
 import { COARSE_POINTER, NET } from './config.js'
+import { ground } from './area.js'
 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
 
@@ -27,13 +28,13 @@ export class PlayerView {
   sync(info) {
     this.info = info
     this.hero.setBody(info.wear.body)
-    this.colony.setCount(info.ants, this.local ? 100 : this.cap ?? 100)
+    this.colony.setCrew(info.ants, info.team, this.local ? 100 : this.cap ?? 100)
     if (info.look !== this.lookKey) this.wear(info.look)
     this.swarm.dress(this.owner, this.parts, info.wear.body)
   }
   setCap(cap) {
     this.cap = cap
-    this.colony.setCount(this.info.ants, this.local ? 100 : cap)
+    this.colony.setCrew(this.info.ants, this.info.team, this.local ? 100 : cap)
   }
 
   async wear(look) {
@@ -111,6 +112,7 @@ export class PlayerView {
     if (!this.local) this.interpolate(now)
     const s = this.state
     s.carrying = this.colony.loads.length > 0
+    this.colony.time = t
     this.colony.update(dt, t, s, serverNow)
     this.hero.update(dt, t, s)
     const h = this.owner.hero
@@ -118,6 +120,7 @@ export class PlayerView {
     h.y = s.y
     h.z = s.z
     h.yaw = s.yaw
+    h.ground = ground(s.x, s.z)
   }
 
   dispose() {

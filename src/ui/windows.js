@@ -1,12 +1,16 @@
-// The three windows: Shop, Index, Rewards. A side panel on wide screens, a bottom sheet in portrait; the game
+// The windows: Shop, Index, Rewards, and the journey's (pages.js): Quests, My Ants, Backpack, eggs, Burrow map. A side panel on wide screens, a bottom sheet in portrait; the game
 // goes on behind it. Only one is open at a time; closed by its button, a tap outside, or Escape.
 import './windows.css'
-import { COSMETICS, DAILY, FOODS, FOOD_IDS, RARITY, SPIN, UPGRADES, VIDEO_ITEMS } from '../game/data.js'
+import { COSMETICS, DAILY, FOODS, RARITY, SPIN, UPGRADES, VIDEO_ITEMS, ZONES, ZONE_FOODS } from '../game/data.js'
 import { ownsCosmetic, speedBonus, strength, unitsToCookies } from '../game/rules.js'
 import { icon, kg, short } from './icons.js'
 import { cosmeticPicture, foodPicture } from './thumb.js'
+import { fusable } from '../game/journey.js'
+import { antsPage, bagPage, eggPage, indexAnts, indexFoes, indexZones, pageBar, questsPage, releaseAsk, travelPage } from './pages.js'
 
-const TITLES = { shop: 'Shop', index: 'Index', gift: 'Rewards' }
+const TITLES = { shop: 'Shop', index: 'Index', gift: 'Rewards', quests: 'Quests', ants: 'My Ants', bag: 'Backpack', egg: 'Egg', travel: 'Burrows' }
+// Who looks over the corner of each window.
+const PEEK = { shop: 'shop', index: 'index', gift: 'gift', quests: 'quests', ants: 'ants', bag: 'bench', egg: 'egg', travel: 'burrow' }
 const cookies = (n) => `<span class="price">${icon('cookie')}${short(n)}</span>`
 const clock = (ms) => {
   const s = Math.max(0, Math.ceil(ms / 1000))
@@ -30,14 +34,21 @@ export function createWindows(ctx) {
   panel.className = 'panel'
   panel.hidden = true
   panel.setAttribute('role', 'dialog')
-  panel.innerHTML = `<header><h2></h2><span class="purse"></span><button class="x" type="button" aria-label="Close" data-act="close">${icon('close')}</button></header><nav></nav><div class="body"></div>`
+  panel.innerHTML = `<span class="peek"></span><header><h2></h2><span class="purse"></span><button class="x" type="button" aria-label="Close" data-act="close">${icon('close')}</button></header><nav></nav><div class="body"></div>`
   document.body.append(panel)
   const title = panel.querySelector('h2')
   const purse = panel.querySelector('.purse')
   const nav = panel.querySelector('nav')
   const body = panel.querySelector('.body')
   let open = null
-  let tab = { shop: 'upgrades', gift: 'daily' }
+  let tab = { shop: 'upgrades', gift: 'daily', bag: 'items', index: 'food' }
+  let sel = { ants: 0, bag: 'sugar' }
+  let where = null
+  let ask = ''
+  let auto = 0
+  let endLesson = null
+  const peek = panel.querySelector('.peek')
+  const small = () => document.body.classList.contains('ui-low') || document.body.classList.contains('ui-portrait')
   let drawn = ''
   let spinning = null // { wedge, t0, done }
   let angle = 0
@@ -78,14 +89,17 @@ export function createWindows(ctx) {
   }
 
   function index(me) {
-    const found = Object.keys(me.index).length
-    return ['', `<h3>Foods found: ${found} of ${FOOD_IDS.length}</h3><div class="grid">${FOOD_IDS.map((id) => {
+    const head = [['food', 'nest', 'Food'], ['ants', 'ants', 'Ants'], ['foes', 'heart', 'Attackers'], ['zones', 'burrow', 'Zones']].map(([id, ic, name]) => `<button class="tab ${tab.index === id ? 'on' : ''}" data-act="tab:${id}" aria-label="${name}" title="${name}">${icon(ic)}</button>`).join('')
+    if (tab.index === 'ants') return [head, indexAnts(me)]
+    if (tab.index === 'foes') return [head, indexFoes(me)]
+    if (tab.index === 'zones') return [head, indexZones(me)]
+    return [head, ZONES.filter((z) => me.zones.includes(z.id)).map((z) => `<h3>${z.name}</h3>${pageBar(me, `food:${z.id}`)}<div class="grid">${[...ZONE_FOODS[z.id].ids, ZONE_FOODS[z.id].trophy].map((id) => {
       const f = FOODS[id]
       const e = me.index[id]
       const r = RARITY[f.rarity]
-      const foot = !e ? `<span class="tag">${f.kg[0]}-${f.kg[1]} kg</span>` : e.c ? `<span class="tag on">${icon('check')}Found</span>` : `<button class="btn buy" data-act="index:${id}">${cookies(f.reward)}</button>`
+      const foot = !e ? `<span class="tag">${f.trophy ? `Trophy, ${short(f.kg[0])} kg` : `${f.kg[0]}-${f.kg[1]} kg`}</span>` : e.c ? `<span class="tag on">${icon('check')}Found</span>` : `<button class="btn buy" data-act="index:${id}">${cookies(f.reward)}</button>`
       return `<div class="tile food ${e ? '' : 'dark'}" style="--rare:${r.color}">${pic(foodPicture(id))}<b>${e ? f.name : '???'}</b><p>${e ? `${short(e.n)} carried<br>Heaviest ${kg(e.max)} kg` : r.name}</p>${foot}</div>`
-    }).join('')}</div>`]
+    }).join('')}</div>`).join('') + `<p class="note">${ZONES.length - me.zones.length ? `${ZONES.length - me.zones.length} more zones wait.` : 'Every zone is open.'}</p>`]
   }
 
   function wheel(me) {
@@ -127,7 +141,11 @@ export function createWindows(ctx) {
     if (!open || spinning) return
     const me = ctx.me()
     if (!me) return
-    const [head, html] = open === 'shop' ? shop(me) : open === 'index' ? index(me) : gift(me)
+    const c = { me, now: ctx.now(), here: ctx.zone(), tab: tab[open], sel: sel[open], where }
+    let [head, html] = { shop: () => shop(me), index: () => index(me), gift: () => gift(me), quests: () => questsPage(c), ants: () => antsPage(c), bag: () => bagPage(c), egg: () => eggPage(c), travel: () => travelPage(c) }[open]()
+    // On phones Index and Rewards live here as tabs.
+    if (small() && ['quests', 'index', 'gift'].includes(open)) head = `<div class="group">${[['quests', 'Quests'], ['index', 'Index'], ['gift', 'Rewards']].map(([id, name]) => `<button class="tab named ${open === id ? 'on' : ''}" data-act="open:${id}">${name}</button>`).join('')}</div>${head}`
+    html = ask + html
     const all = open + head + html
     purse.innerHTML = cookies(me.cookies)
     if (all === drawn && !force) return
@@ -140,17 +158,24 @@ export function createWindows(ctx) {
   }
 
   // --- Opening and closing -----------------------------------------------------------------------------
-  function show(id) {
-    if (open === id) return close()
+  function show(id, page) {
+    if (page) tab[id] = page
+    if (open === id && !page) return close()
     const was = open
     open = id
     drawn = ''
     title.textContent = TITLES[id]
+    peek.innerHTML = icon(PEEK[id])
+    where = null
+    ask = ''
+    auto = 0
+    panel.dataset.id = id
     body.scrollTop = 0
     if (!was) {
       panel.hidden = false
       void panel.offsetWidth
       panel.classList.add('open')
+      ctx.send('busy', { on: true })
     }
     document.body.classList.add('window-open')
     ctx.sound('open')
@@ -159,7 +184,10 @@ export function createWindows(ctx) {
   }
   function close(quiet = false) {
     if (!open) return false
+    endLesson?.()
     open = null
+    auto = 0
+    ctx.send('busy', { on: false })
     if (spinning) finishSpin()
     panel.classList.remove('open')
     document.body.classList.remove('window-open')
@@ -171,7 +199,7 @@ export function createWindows(ctx) {
     return true
   }
   window.addEventListener('pointerdown', (e) => {
-    if (open && !panel.contains(e.target) && !e.target.closest?.('.side-btn')) close()
+    if (open && !panel.contains(e.target) && !e.target.closest?.('.side-btn, .hot')) close()
   }, { capture: true })
 
   // --- Actions ----------------------------------------------------------------------------------------------
@@ -180,6 +208,13 @@ export function createWindows(ctx) {
     if (!b || b.disabled) return
     const [act, a, c] = b.dataset.act.split(':')
     if (act === 'close') return close()
+    if (act === 'open') return show(a)
+    if (act === 'say') {
+      b.classList.remove('no')
+      void b.offsetWidth
+      b.classList.add('no')
+      return ctx.say(b.dataset.act.slice(4))
+    }
     if (act === 'tab') {
       tab = { ...tab, [open]: a }
       body.scrollTop = 0
@@ -198,6 +233,60 @@ export function createWindows(ctx) {
     else if (act === 'wear') ctx.send('wear', { slot: a, item: c })
     else if (act === 'index') ctx.send('claim', { index: a })
     else if (act === 'daily') ctx.send('claim', { daily: Number(a) })
+    else if (act === 'page') ctx.send('claim', { page: b.dataset.act.slice(5) })
+    else if (act === 'task') ctx.send('claim', { task: a === 'week' ? 'week' : Number(a) })
+    else if (act === 'ant') {
+      sel.ants = sel.ants === Number(a) ? 0 : Number(a)
+      ask = ''
+      draw()
+      if (sel.ants) body.querySelector('.detail')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      ctx.taught?.()
+    } else if (act === 'equip') ctx.send('equip', { u: Number(a), on: c === '1' })
+    else if (act === 'best') ctx.send('best')
+    else if (act === 'lock') ctx.send('lock', { u: Number(a), on: c === '1' })
+    else if (act === 'release') {
+      ask = releaseAsk(ctx.me(), Number(a))
+      draw()
+      body.scrollTop = 0
+    } else if (act === 'release2') {
+      ask = ''
+      sel.ants = 0
+      ctx.send('release', { u: Number(a) })
+    } else if (act === 'unask') {
+      ask = ''
+      draw()
+    } else if (act === 'fuse') {
+      const me = ctx.me()
+      const one = me.sp.find((x) => x.u === Number(a))
+      // The chosen one and two more; those in the team last.
+      const more = fusable(me, one).filter((x) => x.u !== one.u && !x.l).sort((x, y) => me.team.includes(x.u) - me.team.includes(y.u))
+      if (more.length < 2) return ctx.say('Unlock them first')
+      sel.ants = 0
+      ctx.send('fuse', { ids: [one.u, more[0].u, more[1].u] })
+    } else if (act === 'hatch' || act === 'auto') {
+      const egg = a
+      close(true)
+      ctx.hatch(egg, act === 'auto' ? 1 : Number(c), act === 'auto')
+    } else if (act === 'recipe') {
+      sel.bag = a
+      where = null
+      draw()
+    } else if (act === 'where') {
+      where = where === a ? null : a
+      draw()
+    } else if (act === 'craft') ctx.send('craft', { d: a, slow: c === '1', at: ctx.me().stats.crafted })
+    else if (act === 'drink') ctx.send('drink', { d: a })
+    else if (act === 'slot') ctx.send('slot', { at: ctx.me().slots })
+    else if (act === 'starter') {
+      close(true)
+      ctx.send('starter')
+    } else if (act === 'way') {
+      close()
+      ctx.way(JSON.parse(decodeURIComponent(b.dataset.act.slice(4))))
+    } else if (act === 'wayzone') {
+      close()
+      ctx.wayZone(a)
+    } else if (act === 'goto') ctx.travel(a)
     else if (act === 'spin' && !spinning) {
       b.disabled = true
       ctx.send('spin')
@@ -245,6 +334,24 @@ export function createWindows(ctx) {
     close,
     draw,
     spinTo,
+    // The first special ant: everything dark but its card (closed by any tap).
+    teach() {
+      if (open) return
+      show('ants')
+      const veil = document.createElement('div')
+      veil.className = 'teach'
+      veil.innerHTML = '<p>Tap your new ant, then <b>Equip</b>. It takes the place of plain ants and lifts more.</p><button type="button">Skip</button>'
+      document.body.append(veil)
+      document.body.classList.add('teaching')
+      const end = () => {
+        endLesson = null
+        veil.remove()
+        document.body.classList.remove('teaching')
+      }
+      endLesson = end
+      veil.querySelector('button').addEventListener('click', end)
+      setTimeout(() => window.addEventListener('pointerdown', end, { once: true }), 300)
+    },
     get open() {
       return open
     },

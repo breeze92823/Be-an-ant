@@ -1,6 +1,9 @@
 // Small pictures of 3D things, drawn once into canvases (portraits, Index foods, shop items).
 import { AmbientLight, BufferAttribute, Color, DirectionalLight, Mesh, MeshLambertMaterial, PerspectiveCamera, Scene, Vector3, WebGLRenderTarget } from 'three'
 import { bodyColors } from '../ant/materials.js'
+import { specialStill } from '../ant/special.js'
+import { buildFoe } from '../foes/models.js'
+import { buildBigEgg } from '../world/props.js'
 import { buildHeroBody } from '../ant/model.js'
 import { foodGeometry } from '../food/models.js'
 import { COSMETICS } from '../game/data.js'
@@ -91,7 +94,22 @@ const once = (key, make) => {
   }
   return urls.get(key)
 }
-export const foodPicture = (type) => once(`food:${type}`, () => snapshot(foodGeometry(type), { size: 160, yaw: type === 'cheese' ? 0.5 : -0.4, pitch: 0.42 }))
+export const foodPicture = (type) => once(`food:${type}`, () => snapshot(foodGeometry(type), { size: 128, yaw: type === 'cheese' ? 0.5 : -0.4, pitch: 0.42 }))
+
+// A special ant, an egg, a drink's bottle is drawn in ui/icons.js.
+export const antPictureOf = (kind) => once(`ant:${kind}`, () => {
+  const g = specialStill(kind)
+  const c = snapshot(g, { size: 144, yaw: -0.55, pitch: 0.36, outline: 3 })
+  g.dispose()
+  return c
+})
+export const eggPictureOf = (id, look, n) => once(`bigegg:${id}`, () => snapshot(buildBigEgg(look, n), { size: 144, outline: 3 }))
+export const foePictureOf = (kind) => once(`foe:${kind}`, () => {
+  const g = buildFoe(kind)
+  const c = snapshot(g, { size: 128, yaw: -0.5, pitch: 0.3, outline: 3 })
+  g.dispose()
+  return c
+})
 
 // The body with a plain round ant head, for the shop.
 function antPicture() {
