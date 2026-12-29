@@ -32,17 +32,41 @@ let canvas = null
 const touch = { x: 0, z: 0, sprint: false, action: false }
 
 export const isLocked = () => !!canvas && document.pointerLockElement === canvas
+// One Escape does one thing: with the cursor taken it only gives it back, the next one opens Bloxity's menu.
+// Most browsers keep the first Escape to themselves, some also pass it on: before or just after the unlock.
+const SAME_ESCAPE = 250 // ms
+let asked = false // a lock was asked for and has not landed yet
+let cancelled = false // ... and is no longer wanted
+let byGame = false // the coming unlock is ours, not Escape's
+let escapedAt = -Infinity
 // Pointer lock can reject (sandboxed frame, post-Escape cooldown); that is not a fault.
-let lockAllowed = true
-// The portal says when it needs the cursor (its menu, a purchase window).
-export function allowLock(on) {
-  lockAllowed = on
-  if (!on && isLocked()) document.exitPointerLock()
-}
 export function requestLock() {
-  if (!canvas || isLocked() || !lockAllowed || inputState.frozen) return
+  if (!canvas || isLocked() || inputState.frozen) return
+  asked = true
+  cancelled = false
   const r = canvas.requestPointerLock?.()
-  if (r instanceof Promise) r.catch(() => {})
+  if (r instanceof Promise) r.catch(() => (asked = false))
+}
+// Gives the cursor back: a window of ours, an ad, or the portal's menu needs it. A click on the world always takes
+// it again. (Never wait for the portal to allow that: when its menu closes, the SDK reports nothing unless the
+// cursor was taken when it opened, and after an Escape it never is.)
+export function releaseLock() {
+  if (asked) cancelled = true
+  if (!isLocked()) return
+  byGame = true
+  document.exitPointerLock()
+}
+function onLockChange() {
+  asked = false
+  inputState.look.dx = inputState.look.dy = 0
+  if (isLocked()) {
+    orbiting = false
+    if (cancelled) releaseLock()
+  } else {
+    if (!byGame) escapedAt = performance.now()
+    byGame = false
+  }
+  cancelled = false
 }
 
 // Registers a one-shot key (fires on keydown, never on auto-repeat).
@@ -92,15 +116,21 @@ export function releaseAll() {
 // showMenu opens Bloxity's menu; closeWindow closes an open game window first (true = there was one).
 export function install(showMenu, canvasEl, closeWindow = () => false) {
   canvas = canvasEl
-  document.addEventListener('pointerlockchange', () => {
-    if (isLocked()) orbiting = false
-  })
+  document.addEventListener('pointerlockchange', onLockChange)
+  document.addEventListener('pointerlockerror', () => (asked = false))
   window.addEventListener('keydown', (e) => {
+    if (e.code === 'Escape' && (isLocked() || performance.now() - escapedAt < SAME_ESCAPE)) {
+      if (isLocked()) document.exitPointerLock()
+      return
+    }
     if (e.target instanceof HTMLInputElement || inputState.frozen) return
     if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault()
     if (e.repeat) return
     if (e.code === 'Escape') {
-      if (!closeWindow()) showMenu()
+      if (closeWindow()) return
+      releaseAll() // the menu takes the keyboard: no key may stay down behind it
+      releaseLock() // also one that is still on its way
+      showMenu()
       return
     }
     held.add(e.code)

@@ -2,7 +2,7 @@
 // now (carry, hatch, help lift, look inside), and gives every action its reaction at once, before the server
 // has answered. No rules are decided here: game/sim.js (offline) or the server does that.
 import { AREA, COARSE_POINTER, NET } from './config.js'
-import { ANTS, FOODS, GOLDEN, ITEMS, LINK, RARITY, REACH, TALENTS, TREAT } from './game/data.js'
+import { ANTS, FIGHT, FOODS, GOLDEN, ITEMS, LINK, RARITY, REACH, TALENTS, TREAT } from './game/data.js'
 import * as R from './game/rules.js'
 import * as J from './game/journey.js'
 import { BURROW, burrowMouth, routeHome } from './game/route.js'
@@ -11,7 +11,7 @@ import { createJourney } from './journey.js'
 import { inputState } from './input.js'
 import { player, resetPlayer, setSpawn } from './player.js'
 import { addShake, pullBack, pushIn, setColony, syncYawToPlayer } from './camera.js'
-import { PlayerView } from './players.js'
+import { DOING, PlayerView } from './players.js'
 import { ICON, icon, kg, short } from './ui/icons.js'
 import { esc } from './ui/labels.js'
 import { foodPicture } from './ui/thumb.js'
@@ -937,7 +937,7 @@ export function createClient(o) {
   function sendPose(force = false) {
     const p = player.position
     const speed = Math.hypot(player.velocity.x, player.velocity.z)
-    const m = { x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100, z: Math.round(p.z * 100) / 100, r: Math.round(player.facing * 100) / 100, s: Math.round(speed * 10) / 10, f: player.grounded ? 0 : 1 }
+    const m = { x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100, z: Math.round(p.z * 100) / 100, r: Math.round(player.facing * 100) / 100, s: Math.round(speed * 10) / 10, f: (player.grounded ? 0 : DOING.air) | (current && !current.wait ? DOING[current.kind] ?? 0 : 0) }
     const key = `${m.x},${m.y},${m.z},${m.r},${m.s},${m.f}`
     if (!force && key === lastPose && poseT < 1) return
     lastPose = key
@@ -1012,10 +1012,15 @@ export function createClient(o) {
     updateAction(dt, t)
     journey.update(dt, t, current)
     let steps = 0
+    swarm.look(camera)
     for (const w of views.values()) {
+      if (!w.local) {
+        const rush = (w.colony.rush = busyWith(w))
+        w.hero.lookAt = rush && { x: rush.x, y: w.state.y + 1, z: rush.z }
+        w.hero.strain += ((rush ? (w.helping ? 0.6 : 1) : 0) - w.hero.strain) * Math.min(1, dt * 12)
+      }
       w.update(dt, t, now, serverNow())
       const s = w.state
-      if (!w.local) w.colony.rush = w.helping && treat.info && yard() ? { x: treat.x, z: treat.z, radius: TREAT.size * 0.8, ants: 100 } : null
       const loud = quiet(w)
       if (w.hero.stepped && loud > 0.3) {
         const heavy = w.colony.biggest
@@ -1061,6 +1066,36 @@ export function createClient(o) {
     if (!S.me.burrows.includes(here.area.id) || FOODS[v.colony.loads[0].type].homeOnly) return false
     const m = burrowMouth(here.area)
     return Math.hypot(p.x - m.x, p.z - m.z) < REACH.burrow - 1.5
+  }
+  // What another player's ants are busy with. Only the kind comes over the net; the thing itself is the nearest one.
+  function busyWith(v) {
+    const s = v.state
+    if (v.helping && treat.info && yard()) return { x: treat.x, z: treat.z, radius: TREAT.size * 0.8, ants: 100 }
+    if (!v.doing || s.speed > 9) return null
+    const nearest = (list, reach, size) => {
+      let best = null
+      let bd = reach
+      for (const it of list) {
+        const d = Math.hypot(it.x - s.x, it.z - s.z) - size(it)
+        if (d < bd && !it.down) {
+          bd = d
+          best = it
+        }
+      }
+      return best
+    }
+    if (v.doing & DOING.food) {
+      const it = nearest(foods.items.values(), REACH.lift, (f) => f.size)
+      if (!it) return null
+      it.shake = Math.max(it.shake ?? 0, 0.45)
+      return { x: it.x, z: it.z, radius: it.size, ants: Math.max(1, Math.ceil(it.kg / (v.info.str || 1))) }
+    }
+    if (v.doing & DOING.foe) {
+      const f = nearest(o.foes.list.values(), FIGHT.reach + 2, (f) => f.k.size)
+      return f && { x: f.x, z: f.z, radius: f.k.size * 0.55, ants: 100, climb: f.size * 0.9 }
+    }
+    const g = nearest(o.world.gates, REACH.gate + 1, () => 0)
+    return g && { x: g.x + Math.sin(g.yaw) * 1.6, z: g.z + Math.cos(g.yaw) * 1.6, radius: 3.2, ants: 100, climb: g.link.kind === 'climb' ? 6 : 0.8 }
   }
   const blob = (x, z, size, y) => swarm.blob(x, z, size, y)
   function* allColonies() {

@@ -3,10 +3,15 @@
 import { Hero } from './ant/hero.js'
 import { Colony } from './ant/colony.js'
 import { acquireLook, releaseLook } from './ant/look.js'
-import { COARSE_POINTER, NET } from './config.js'
+import { COARSE_POINTER, LIGHT, NET } from './config.js'
+import { player } from './player.js'
 import { ground } from './area.js'
 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
+// What a player is busy with, beside `air`, in the flags of a pose (the server passes four bits on).
+export const DOING = { air: 1, food: 2, foe: 4, gate: 8 }
+const SHADOW_REACH = LIGHT.shadowRange * Math.SQRT2 + 12 // m from our own ant: no shadow from further out lands in the sun's shadow box
+const UNSEEN_STEP = 0.1 // s between steps of a colony nobody looks at
 
 export class PlayerView {
   constructor(scene, swarm, info, local) {
@@ -20,6 +25,8 @@ export class PlayerView {
     swarm.add(this.owner)
     this.state = { x: info.at[0], y: info.at[1], z: info.at[2], yaw: info.at[3], speed: 0, vy: 0, grounded: true, carrying: false }
     this.samples = []
+    this.doing = 0 // DOING bits of a remote player
+    this.owed = 0 // s its colony has not been moved yet
     this.lookKey = null
     this.parts = null
     this.sync(info)
@@ -66,15 +73,16 @@ export class PlayerView {
     } else if (last && at <= last.at) return
     const offset = now - at
     this.offset = this.offset === undefined ? offset : Math.min(offset, this.offset + NET.clockDrift)
-    s.push({ at, x, y, z, yaw, speed, air: flags & 1 })
+    s.push({ at, x, y, z, yaw, speed, flags })
     if (s.length > 20) s.shift()
   }
-  interpolate(now) {
+  interpolate(now, dt) {
     const s = this.samples
     const st = this.state
     if (!s.length) {
       st.speed *= 0.8
       this.clock = undefined
+      this.doing = 0
       return
     }
     // The drawing clock runs evenly and only leans towards the wanted time.
@@ -99,22 +107,40 @@ export class PlayerView {
       yaw += wrap(b.yaw - a.yaw) * Math.min(1, u)
       speed = u > 1.0001 && t - b.at > NET.extrapolate ? 0 : a.speed + (b.speed - a.speed) * Math.min(1, u)
     } else if (t - a.at > 0.4) speed = 0
-    st.vy = (y - st.y) * 12
+    const vy = Math.max(-30, Math.min(30, (y - st.y) / Math.max(dt, 1e-3)))
+    st.vy += (vy - st.vy) * Math.min(1, dt * 14)
     st.x = x
     st.y = y
     st.z = z
     st.yaw = yaw
     st.speed = speed
-    st.grounded = !(b ?? a).air
+    const flags = (b ?? a).flags
+    const grounded = !(flags & DOING.air)
+    // The take-off and the landing are felt, as with the player's own ant.
+    if (grounded !== st.grounded) this.hero.bump(grounded ? 0.5 : -0.6)
+    st.grounded = grounded
+    this.doing = flags & ~DOING.air
   }
 
   update(dt, t, now, serverNow) {
-    if (!this.local) this.interpolate(now)
+    if (!this.local) this.interpolate(now, dt)
     const s = this.state
-    s.carrying = this.colony.loads.length > 0
-    this.colony.time = t
-    this.colony.update(dt, t, s, serverNow)
-    this.hero.update(dt, t, s)
+    const c = this.colony
+    const { swarm } = this
+    s.carrying = c.loads.length > 0
+    c.time = t
+    // Out of view nothing is posed or drawn, and the colony takes bigger steps. The margins hold the shadows, which
+    // reach into the picture from outside; it is asked anew every frame, so nothing is late when the camera turns.
+    const seen = this.local || swarm.sees(s.x, s.y + 1.5, s.z, 10)
+    this.owner.seen = seen || swarm.sees(s.x, s.y + 1.5, s.z, c.reach + 5) || c.hauls.some((l) => swarm.sees(l.x, l.y, l.z, l.radius + 8))
+    this.owed += dt
+    if (this.owner.seen || this.owed >= UNSEEN_STEP) {
+      c.update(this.owed, t, s, serverNow)
+      this.owed = 0
+    }
+    this.hero.group.visible = seen
+    if (!this.local && !COARSE_POINTER) this.hero.castShadow(Math.hypot(s.x - player.position.x, s.z - player.position.z) < SHADOW_REACH)
+    this.hero.update(dt, t, s, seen)
     const h = this.owner.hero
     h.x = s.x
     h.y = s.y

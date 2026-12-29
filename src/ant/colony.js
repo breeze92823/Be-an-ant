@@ -45,6 +45,7 @@ export class Colony {
     this.rush = null // { x, z, radius, ants, k }
     this.still = 0
     this.length = 0 // m the column reaches behind the player
+    this.reach = 14 // m from the player to the ant furthest away (teams apart)
   }
 
   // Everyone behind the hero at once (join, teleport).
@@ -306,6 +307,7 @@ export class Colony {
     const cols = clamp(Math.round(Math.sqrt(free) * 0.9), 1, 8)
     const top = Math.max(7, h.speed * 1.45 + 5)
     let load = 0
+    let reach = back * back // loads count too
     // i = place in the line, ant = which one stands there.
     for (let i = 0; i < n; i++) {
       const ant = this.line[i]
@@ -360,7 +362,10 @@ export class Colony {
       // Back from the nest: hurry until the line is near.
       const late = Math.abs(tx - this.x[ant]) + Math.abs(tz - this.z[ant]) > 14 ? Math.max(16, top * 1.35) : 0
       this.step(ant, dt, tx, ty, tz, face, Math.max(late, top * (this.rush ? 1.5 : 1)))
+      const d2 = (this.x[ant] - h.x) ** 2 + (this.z[ant] - h.z) ** 2
+      if (d2 > reach) reach = d2
     }
+    this.reach = Math.sqrt(reach)
     this.length = back + Math.ceil(free / cols) * 1.12
   }
 

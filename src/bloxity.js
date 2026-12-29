@@ -223,19 +223,24 @@ export function launchRoomId() {
   }
 }
 
-// Where a launch room lives: { endpoint, roomId, relayRoomId }, or null when it is gone, full or
-// can't be found. A bare id needs the matchmaker's cross-pod directory (a plain joinById through
-// any relay would usually land on another pod); a relay~room id is joined through its relay.
+// Where a launch room lives: { endpoint, roomId, relayRoomId }, or null when it can't be found.
+// The matchmaker replaces its relays every few minutes, so the relay in a "relay~room" invite is
+// often dead by the time a friend uses it: the cross-pod directory is asked first, and the invite's
+// own relay is only the fallback. A full or gone room fails at joinById, and net.js matchmakes.
 export async function locateRoom(id) {
   const { playUrl } = environment()
   if (!playUrl || !id) return null
   const base = playUrl.replace(/\/$/, '')
   const [relay, roomId] = id.includes('~') ? id.split('~', 2) : ['', id]
-  if (relay) return { endpoint: `${base.replace(/^http/i, 'ws')}/v1/ws/${encodeURIComponent(relay)}`, roomId, relayRoomId: relay }
-  const res = await fetch(`${base}/v1/dir/${encodeURIComponent(GAME_SLUG)}/list`)
-  const rooms = res.ok ? (await res.json())?.rooms ?? [] : []
-  const r = rooms.find((r) => r.colyseusRoomId === roomId && !r.locked && r.players < r.maxPlayers)
-  return r ? { endpoint: r.joinUrl, roomId: r.colyseusRoomId, relayRoomId: r.relayRoomId } : null
+  try {
+    const res = await fetch(`${base}/v1/dir/${encodeURIComponent(GAME_SLUG)}/list`)
+    const rooms = res.ok ? (await res.json())?.rooms ?? [] : []
+    const r = rooms.find((r) => r.colyseusRoomId === roomId)
+    if (r) return { endpoint: r.joinUrl, roomId, relayRoomId: r.relayRoomId }
+  } catch {
+    // No directory: try the invite's relay.
+  }
+  return relay ? { endpoint: `${base.replace(/^http/i, 'ws')}/v1/ws/${encodeURIComponent(relay)}`, roomId, relayRoomId: relay } : null
 }
 
 // Reports the room this player is in ('' = not in a joinable room), so the portal's friend invites

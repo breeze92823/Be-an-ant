@@ -1,6 +1,6 @@
 // Draws every colony: detailed ants near the camera (one instanced mesh per look), simple ones further away
 // (one instanced mesh for everybody) and soft contact shadows (one more), however many ants there are.
-import { BufferAttribute, CanvasTexture, DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, MeshBasicMaterial, MultiplyBlending, PlaneGeometry } from 'three'
+import { BufferAttribute, CanvasTexture, DynamicDrawUsage, Frustum, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MultiplyBlending, PlaneGeometry } from 'three'
 import { bodyColors, farMaterial, followerMaterial } from './materials.js'
 import { FOLLOWER_SCALE, buildFarBody } from './model.js'
 import { MAX_ANTS } from './colony.js'
@@ -91,6 +91,8 @@ export class Swarm {
     scene.add(this.far, this.shadows, this.special)
     this.drawn = 0
     this.nb = 0 // blobs asked for this frame
+    this.frustum = new Frustum()
+    this.matrix = new Matrix4()
   }
 
   // owner = { colony, hero: { x, y, z }, look, body }
@@ -133,12 +135,24 @@ export class Swarm {
     if (this.nb < BLOBS) put(this.shadows.instanceMatrix.array, this.nb++, x, y + 0.07, z, 0, size, 1)
   }
 
+  // Where the camera looks this frame; call before sees() and update().
+  look(camera) {
+    this.frustum.setFromProjectionMatrix(this.matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
+  }
+  // Is a ball of radius r at (x, y, z) in the picture? (The far plane is left out: nothing is that far.)
+  sees(x, y, z, r) {
+    const p = this.frustum.planes
+    for (let i = 0; i < 6; i++) {
+      if (i === 4) continue
+      const { normal: n, constant } = p[i]
+      if (n.x * x + n.y * y + n.z * z + constant < -r) return false
+    }
+    return true
+  }
+
   update(camera) {
     const cx = camera.position.x
     const cz = camera.position.z
-    const e = camera.matrixWorld.elements
-    const fx = -e[8]
-    const fz = -e[10]
     const near2 = this.near ** 2
     const far = this.far
     const fm = far.instanceMatrix.array
@@ -155,13 +169,18 @@ export class Swarm {
       const c = o.colony
       let nn = 0
       const mesh = o.mesh
+      if (o.seen === false) {
+        this.drawn += c.count + c.special.length
+        if (mesh) flush(mesh, 0, [])
+        continue
+      }
       const m = mesh?.instanceMatrix.array
       const an = mesh?.geometry.attributes.anim.array
       for (let i = 0; i < c.count; i++) {
         const dx = c.x[i] - cx
         const dz = c.z[i] - cz
         this.drawn++
-        if (dx * fx + dz * fz < -3) continue // behind the camera
+        if (!this.sees(c.x[i], c.y[i] + 0.7, c.z[i], 1.8)) continue
         const d2 = dx * dx + dz * dz
         const s = FOLLOWER_SCALE * (0.94 + c.seed[i] * 0.12)
         if (mesh && d2 < near2) {
@@ -188,12 +207,10 @@ export class Swarm {
       }
       for (const sp of c.special) {
         const i = sp.i
-        const dx = c.x[i] - cx
-        const dz = c.z[i] - cz
         this.drawn++
-        if (np >= SPECIAL_MAX || dx * fx + dz * fz < -4) continue
         const look = lookOf(sp.k)
         const s = FOLLOWER_SCALE * 1.12 * look.size * (1 + sp.s * 0.06) * c.crown
+        if (np >= SPECIAL_MAX || !this.sees(c.x[i], c.y[i] + s, c.z[i], 3.5 * s)) continue
         put(pm, np, c.x[i], c.y[i] + Math.abs(Math.sin(c.phase[i] * 0.5)) * 0.12 * c.amp[i], c.z[i], c.yaw[i], s)
         pa.anim.setXY(np, c.phase[i], c.amp[i])
         // Standing still they sway, each at its own beat.

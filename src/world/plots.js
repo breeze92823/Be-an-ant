@@ -266,6 +266,7 @@ export class Plots {
 
   update(dt, t, camera) {
     if (!this.active) return
+    let moved = false
     for (const p of this.plots) {
       if (p.info) {
         // Mound: gulp bounce and growth.
@@ -320,6 +321,11 @@ export class Plots {
       }
       if (p.shake > 0) p.shake -= dt
       if (p.eggPop < 1) p.eggPop = Math.min(1, p.eggPop + dt / 1.2)
+      // Eggs lie still nearly always: written while they move, and once more when they come to rest.
+      const busy = p.shake > 0 || p.eggPop < 1
+      if (!busy && p.eggsRest) continue
+      p.eggsRest = !busy
+      moved = true
       for (let k = 0; k < EGGS.length; k++) {
         const [x, y, z, rx, rz] = EGGS[k]
         const at = fromPlot(p.plot, AREA.nest.x + x, AREA.nest.z + z)
@@ -329,6 +335,6 @@ export class Plots {
         this.eggs.setMatrixAt(p.i * EGGS.length + k, m4.compose(v.set(at.x, y + 0.05, at.z), q, s3.setScalar(Math.max(0.0001, size))))
       }
     }
-    this.eggs.instanceMatrix.needsUpdate = true
+    if (moved) this.eggs.instanceMatrix.needsUpdate = true
   }
 }

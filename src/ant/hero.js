@@ -57,6 +57,10 @@ export class Hero {
     this.head.castShadow = this.body.castShadow
     this.bones.neck.add(this.head)
   }
+  castShadow(on) {
+    this.body.castShadow = on
+    if (this.head) this.head.castShadow = on
+  }
   // Squash and stretch: k > 0 squashes, < 0 stretches.
   bump(k) {
     this.squashV += k * 9
@@ -66,7 +70,8 @@ export class Hero {
   }
 
   // s = { x, y, z, yaw, speed, grounded, vy, carrying }
-  update(dt, t, s) {
+  // seen = false: only the clockwork runs (steps are still heard), the bones are left alone.
+  update(dt, t, s, seen = true) {
     const b = this.bones
     const g = this.group
     g.position.set(s.x, s.y, s.z)
@@ -86,6 +91,10 @@ export class Hero {
     // Spring for squash and stretch.
     this.squashV += (-this.squash * 190 - this.squashV * 13) * dt
     this.squash += this.squashV * dt
+    if (!seen) {
+      if (this.emote) this.emotePose(dt)
+      return
+    }
     const sq = clamp(this.squash, -0.35, 0.4)
     g.scale.set(1 + sq * 0.5, 1 - sq, 1 + sq * 0.5)
     const lean = Math.min(0.1, s.speed * 0.007)

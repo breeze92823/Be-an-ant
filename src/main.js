@@ -1,7 +1,7 @@
 import { Clock, NeutralToneMapping, PCFSoftShadowMap, PerspectiveCamera, Scene, SRGBColorSpace, WebGLRenderer } from 'three'
 import { CAMERA, COARSE_POINTER, DETAIL, graphicsPreset, RENDER } from './config.js'
 import * as bloxity from './bloxity.js'
-import { allowLock, freeze, install as installInput, inputState, onKey, releaseAll } from './input.js'
+import { freeze, install as installInput, inputState, onKey, releaseAll, releaseLock } from './input.js'
 import { installTouch } from './touch.js'
 import { createPlayerBody, interpolate as interpolatePlayer, player, resetPlayer } from './player.js'
 import { getYaw, setYaw, setCameraSensitivity, syncYawToPlayer, update as updateCamera } from './camera.js'
@@ -199,6 +199,7 @@ windows = createWindows({
   },
   videos,
   onOpen() {
+    releaseLock() // opened by a key: its buttons need the cursor
     videos.refresh()
     // Banners stay off the side our panel is on.
     const portrait = document.body.classList.contains('ui-portrait')
@@ -214,7 +215,13 @@ onKey('KeyF', () => client.second())
 onKey('KeyO', () => client.oddsHere())
 bloxity.onPlayerEvent(async (event, data) => {
   if (event === 'respawn_request') client.home()
-  else if (event === 'pointer_lock_changed') allowLock(data !== false)
+  else if (event === 'pointer_lock_changed') {
+    // false = the portal opened something over the game.
+    if (data === false) {
+      releaseLock()
+      releaseAll()
+    }
+  }
   else if (event === 'play_emote' && typeof data === 'string') {
     const v = client.mine()
     if (!v) return
@@ -234,7 +241,7 @@ bloxity.onBreak((on) => {
   audio.pause('ad', on)
   if (on) {
     windows.close(true)
-    if (document.pointerLockElement) document.exitPointerLock()
+    releaseLock()
   }
 })
 
