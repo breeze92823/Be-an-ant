@@ -51,7 +51,7 @@ export function createWindows(ctx) {
     const head = tabs.map(([id, ic, name]) => `<button class="tab ${tab.shop === id ? 'on' : ''}" data-act="tab:${id}" aria-label="${name}" title="${name}">${icon(ic === 'body' ? 'body' : ic)}</button>`).join('')
     let html = `<h3>${tabs.find(([id]) => id === tab.shop)[2]}</h3>`
     if (tab.shop === 'upgrades') {
-      const now = { strength: `${strength(me)} kg per ant`, speed: `+${Math.round((speedBonus(me) - 1) * 100)}% speed`, loads: `${1 + me.up.loads} at once` }
+      const now = { strength: `${strength(me)} kg per ant`, speed: `+${Math.round((speedBonus(me) - 1) * 100)}% speed`, loads: `${1 + me.up.loads} team${me.up.loads ? 's' : ''} at once` }
       html += Object.entries(UPGRADES).map(([id, u]) => {
         const l = me.up[id]
         const max = l >= u.cost.length

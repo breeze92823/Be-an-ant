@@ -6,7 +6,7 @@ import { foodGeometry } from './models.js'
 import { foodMaterial } from './material.js'
 
 const FAR2 = 900 // m^2 (for a 1.7 m piece) from which the light model is used
-const EXTRA = 26 // carried, flying and topped-up pieces beyond the garden's own
+const EXTRA = 44 // carried, flying and topped-up pieces beyond the garden's own
 const m4 = new Matrix4()
 const q = new Quaternion()
 const e = new Euler()
@@ -144,7 +144,7 @@ export class FoodView {
       }
     }
     for (const c of colonies) {
-      for (const l of c.loads) {
+      for (const l of c.carried()) {
         const pop = l.t < 0.45 ? Math.sin((l.t / 0.45) * Math.PI) * 0.22 : 0
         this.write(l.type, l.golden, l.x, l.y, l.z, l.tilt * 0.6, l.yaw, l.tilt, l.radius * (1 - pop * 0.5), l.radius * (1 + pop), l.radius * (1 - pop * 0.5))
       }

@@ -4,6 +4,7 @@
 import { AREA, COARSE_POINTER, NET } from './config.js'
 import { FOODS, GOLDEN, RARITY, REACH, TREAT } from './game/data.js'
 import * as R from './game/rules.js'
+import { routeHome } from './game/route.js'
 import { inputState } from './input.js'
 import { player, resetPlayer, setSpawn } from './player.js'
 import { addShake, pullBack, pushIn, setColony, syncYawToPlayer } from './camera.js'
@@ -14,8 +15,8 @@ import { foodPicture } from './ui/thumb.js'
 import { COSMETICS } from './game/data.js'
 
 const NO_TEXT = {
-  gone: 'Somebody was faster!', far: 'Too far away', hands: 'Your ants are full. Deliver first!', limit: 'The nest is full. Level it up!',
-  max: 'That is the maximum!', video: 'That video did not count. Try again later', none: 'No spins left', busy: 'All your ants are carrying', claimed: 'Already claimed', locked: 'Not yet!',
+  gone: 'Somebody was faster!', far: 'Too far away', hands: 'Your hands are full. Deliver first!', limit: 'The nest is full. Level it up!',
+  max: 'That is the maximum!', video: 'That video did not count. Try again later', none: 'No spins left', busy: 'Your ants are busy. They will be back soon!', claimed: 'Already claimed', locked: 'Not yet!',
 }
 const CONFETTI = ['#ff4b5c', '#ffd23f', '#3d9bff', '#7be04a', '#ff7ac6', '#b06bff']
 const DIRT = ['#8d5a35', '#6b3d20', '#a5683a']
@@ -46,6 +47,7 @@ export function createClient(o) {
     if (v.parts) plots.setPortrait(info.plot, v.parts.portrait)
     views.set(info.id, v)
     for (const l of info.loads) v.colony.addLoad(loadView(l), { x: v.state.x, z: v.state.z })
+    for (const h of info.hauls) v.colony.addHaul(loadView(h.load), wayOf(h), { x: h.points[0], z: h.points[1] }, serverNow())
     plots.set(info.plot, info)
     drawTag(v)
   }
@@ -58,6 +60,7 @@ export function createClient(o) {
     v.dispose()
   }
   const loadView = (l) => ({ id: l.id, type: l.type, kg: l.kg, golden: l.golden, value: l.value, ants: l.ants, radius: R.foodSize(l.type, l.kg) })
+  const wayOf = ({ points, length, at, speed }) => ({ points, length, at, speed })
   function drawTag(v) {
     const value = v.colony.loads.reduce((n, l) => n + l.value, 0)
     const html = `${v.talk ? `<span class="talk">${esc(v.talk)}</span>` : ''}<span class="who">${esc(v.info.name || 'Ant')}</span>${value ? `<span class="plus">+${short(value)}${icon('cookie')}</span>` : ''}`
@@ -83,7 +86,7 @@ export function createClient(o) {
     }
   }
   // Loads leave the ants, arc into the mound, and the mound gulps.
-  function flyHome(v, loads, onAll) {
+  function flyHome(v, loads, onAll, team = false) {
     const p = plots.plots[v.info.plot]
     let left = loads.length
     loads.forEach((l, i) => {
@@ -98,12 +101,12 @@ export function createClient(o) {
         fx.burst({ x: p.mound.x, y: 1.6 + p.level * 0.1, z: p.mound.z, n: 12, colors: DIRT, shape: 'disc', speed: 5, up: 7, gravity: 20, size: 0.28, life: 0.8, spread: 1 })
         fx.burst({ x: p.mound.x, y: 1.2, z: p.mound.z, n: 6, colors: ['#e8c9a0'], shape: 'puff', speed: 5, up: 2, size: 1.5, life: 0.6, drag: 3, spread: 1.6 })
         audio.play('gulp', { vol: 0.85 * loud, rate: 1.2 - Math.min(0.5, seen.radius * 0.1) })
-        if (v.local) addShake(0.12 + seen.radius * 0.08)
+        if (v.local) addShake((0.12 + seen.radius * 0.08) * loud)
         if (--left === 0) onAll?.()
       }, i * 0.13)
     })
     drawTag(v)
-    v.hero.bump(0.5)
+    if (!team) v.hero.bump(0.5)
   }
   function payOut(x, y, z, amount) {
     if (amount <= 0) return
@@ -216,7 +219,7 @@ export function createClient(o) {
     info(p) {
       const v = views.get(p.id)
       if (!v) return
-      v.sync({ ...p, loads: v.info.loads })
+      v.sync({ ...p, loads: v.info.loads, hauls: v.info.hauls })
       plots.set(p.plot, p)
       drawTag(v)
     },
@@ -237,13 +240,33 @@ export function createClient(o) {
     lift({ id, load, x, z }) {
       const v = views.get(id)
       if (!v) return
-      if (S.pending.delete(load.id)) return // already in the air: the guess was right
+      const guessed = S.pending.delete(load.id)
+      if (v.colony.hauling(load.id)) v.colony.removeLoad(load.id) // guessed a team, but the player has to carry
+      else if (guessed) return // already in the air: the guess was right
       const it = foods.remove(load.id)
       if (v.colony.loads.some((l) => l.id === load.id)) return
       const view = loadView(load)
       v.colony.addLoad(view, { x, z, r: it?.r ?? 0 })
       drawTag(v)
       liftEffects(v, { x, z, size: view.radius, type: load.type, golden: load.golden })
+    },
+    // A team of ants takes a piece home without its player.
+    haul({ id, load, ...way }) {
+      const v = views.get(id)
+      if (!v) return
+      const guessed = S.pending.delete(load.id)
+      const known = v.colony.hauling(load.id)
+      if (known) {
+        Object.assign(known, wayOf(way)) // the server's way and clock count
+        return
+      }
+      const view = loadView(load)
+      const from = { x: way.points[0], z: way.points[1], r: foods.remove(load.id)?.r ?? 0 }
+      if (guessed) v.colony.removeLoad(load.id)
+      v.colony.addHaul(view, wayOf(way), from, serverNow())
+      drawTag(v)
+      if (!guessed) liftEffects(v, { ...from, size: view.radius, type: load.type, golden: load.golden })
+      if (v.local) refresh()
     },
     drop({ id, food }) {
       const v = views.get(id)
@@ -255,11 +278,11 @@ export function createClient(o) {
       audio.play('drop', { vol: 0.7 * quiet(v), rate: 1.2 - Math.min(0.5, (l?.radius ?? 1) * 0.1) })
       if (v.local) refresh()
     },
-    deliver({ id, loads, levels, level, xp }) {
+    deliver({ id, loads, levels, level, xp, team }) {
       const v = views.get(id)
       if (!v) return
-      const flown = v.flown
-      v.flown = null
+      const flown = team ? null : v.flown
+      if (!team) v.flown = null
       const after = () => {
         v.info.level = level
         v.info.xp = xp
@@ -275,7 +298,7 @@ export function createClient(o) {
       if (flown) {
         // The food was already on its way when the answer came.
         flown.done ? after() : (flown.then = after)
-      } else flyHome(v, loads, after)
+      } else flyHome(v, loads, after, team)
       if (v.local) refresh()
     },
     // Private: what a delivery (or treat, or quest) brought.
@@ -287,6 +310,9 @@ export function createClient(o) {
           fly.from(camera, treat.x, 4, treat.z, m.cookies, 14) || hud.landCookies(m.cookies)
           hud.big(`+${short(m.cookies)}`, 'Team Lift!')
         } else v.pay = (v.pay ?? 0) + m.cookies
+        // Out of sight of the nest the player still hears about it.
+        const p = plots.plots[v.info.plot]
+        if (m.team && Math.hypot(p.mound.x - v.state.x, p.mound.z - v.state.z) > 26) hud.say(`${FOODS[m.type].name} is home! +${short(m.cookies)} ${icon('cookie')}`, 'good')
       }
       if (m.treat && m.levels) levelShow(v, v.info.level + m.levels)
       for (const f of m.found) setTimeout(() => hud.big(FOODS[f].name, 'New food for the Index!', 'found'), 900)
@@ -334,7 +360,7 @@ export function createClient(o) {
     },
     bought(m) {
       audio.play('buy', { vol: 0.8, vary: 0 })
-      const name = m.slot ? COSMETICS[m.slot].items[m.id].name : { strength: `Ants lift ${R.strength(S.me) + 1} kg each!`, speed: 'Faster colony!', loads: 'One more load at once!' }[m.id]
+      const name = m.slot ? COSMETICS[m.slot].items[m.id].name : { strength: `Ants lift ${R.strength(S.me) + 1} kg each!`, speed: 'Faster colony!', loads: 'One more team at once!' }[m.id]
       hud.say(name, 'good')
       mine()?.hero.bump(0.6)
     },
@@ -376,7 +402,12 @@ export function createClient(o) {
   function freeAnts() {
     const v = mine()
     if (!v || !S.me) return 0
-    return 1 + S.me.ants - v.colony.loads.reduce((n, l) => n + l.ants, 0) - (v.helping ?? 0)
+    return 1 + S.me.ants - [...v.colony.carried()].reduce((n, l) => n + l.ants, 0) - (v.helping ?? 0)
+  }
+  // Who would take this piece now, as the server will decide it too.
+  function planFor(need) {
+    const v = mine()
+    return R.liftPlan(S.me, { need, free: freeAnts(), carrying: v.colony.loads.length > 0, busy: v.helping > 0, teams: v.colony.hauls.length })
   }
   function refresh() {
     if (!S.me) return
@@ -413,7 +444,6 @@ export function createClient(o) {
     }
     let best = null
     let bestD = Infinity
-    const free = freeAnts()
     for (const it of foods.items.values()) {
       if (!foods.landed(it)) continue
       const dx = it.x - p.x
@@ -423,7 +453,7 @@ export function createClient(o) {
       // What is in front wins, and what can be lifted wins over what can not.
       const ahead = (dx * Math.sin(player.facing) + dz * Math.cos(player.facing)) / (Math.hypot(dx, dz) || 1)
       const need = R.antsFor(it.kg, R.strength(S.me))
-      const d = edge - ahead * 1.3 + (need > free ? 1.2 : 0)
+      const d = edge - ahead * 1.3 + (planFor(need).how ? 0 : 1.2)
       if (d < bestD) {
         bestD = d
         best = { it, need }
@@ -443,14 +473,15 @@ export function createClient(o) {
     }
     if (best) {
       const { it, need } = best
-      const loads = v.colony.loads.length
-      const heavy = need > free
-      const hands = loads >= R.maxLoads(S.me)
+      const plan = planFor(need)
+      const heavy = plan.why === 'heavy'
+      const wait = !plan.how && !heavy ? plan.why : null // 'hands' or 'busy'
+      const more = plan.need
       const f = FOODS[it.type]
       return {
-        key: `food:${it.id}`, kind: 'food', it, need: need - free, heavy, hands,
-        title: `${it.golden ? 'Golden ' : ''}${f.name}`.toUpperCase(), sub: hands ? 'Deliver first' : heavy ? `${need - free} more ant${need - free > 1 ? 's' : ''}` : 'Carry', short: hands ? 'Full' : heavy ? `+${need - free} ants` : 'Carry',
-        bad: heavy || hands, iconHtml: `<img src="${foodPicture(it.type)}" alt="">`, time: LIFT_HOLD + Math.min(0.7, it.kg / 700), x: it.x, y: it.size * 0.8, z: it.z,
+        key: `food:${it.id}`, kind: 'food', it, need: more, lifters: need, how: plan.how, heavy, wait,
+        title: `${it.golden ? 'Golden ' : ''}${f.name}`.toUpperCase(), sub: wait === 'hands' ? 'Deliver first' : wait ? 'Ants are busy' : heavy ? `${more} more ant${more > 1 ? 's' : ''}` : plan.how === 'team' ? 'Send home' : 'Carry', short: wait === 'hands' ? 'Full' : wait ? 'Busy' : heavy ? `+${more} ants` : plan.how === 'team' ? 'Send' : 'Carry',
+        bad: !plan.how, iconHtml: `<img src="${foodPicture(it.type)}" alt="">`, time: LIFT_HOLD + Math.min(0.7, it.kg / 700), x: it.x, y: it.size * 0.8, z: it.z,
       }
     }
     for (const s of AREA.secrets) {
@@ -464,14 +495,18 @@ export function createClient(o) {
     const v = mine()
     sendPose(true)
     if (a.kind === 'food') {
-      if (a.hands) return hud.say(NO_TEXT.hands, 'bad')
+      if (a.wait) return hud.say(NO_TEXT[a.wait], 'bad')
       if (a.heavy) return
       // Guess that it works: up it goes, the server confirms or takes it back.
       const it = foods.remove(a.it.id)
       if (!it) return
       const load = { id: it.id, type: it.type, kg: it.kg, golden: it.golden, value: R.foodValue(it.type, it.kg, it.golden), ants: R.antsFor(it.kg, R.strength(S.me)), radius: it.size }
       S.pending.set(it.id, { id: it.id, type: it.type, kg: it.kg, x: it.x, z: it.z, r: it.r, g: it.golden ? 1 : 0 })
-      v.colony.addLoad(load, { x: it.x, z: it.z, r: it.r })
+      if (a.how === 'team') {
+        const way = routeHome(AREA, v.info.plot, it.x, it.z, R.moundRadius(S.me.level))
+        v.colony.addHaul(load, { ...way, at: serverNow(), speed: R.haulSpeed(S.me, S.knobs) }, it, serverNow())
+        if (S.me.stats.delivered < 4) hud.say('Your ants take it home. Find more food!', 'good')
+      } else v.colony.addLoad(load, { x: it.x, z: it.z, r: it.r })
       drawTag(v)
       liftEffects(v, it)
       send('lift', { id: it.id })
@@ -494,7 +529,7 @@ export function createClient(o) {
     const a = inputState.frozen ? null : findAction()
     const v = mine()
     foods.target = a?.it ?? null
-    prompt.on = !!a && (!a.hands || inputState.action) // with full hands only when asked
+    prompt.on = !!a && (!a.wait || inputState.action) // when nobody is free only if asked
     v.hero.lookAt = a ? { x: a.x, y: a.y, z: a.z } : lookAround()
     if (a) {
       prompt.x = a.x
@@ -518,8 +553,9 @@ export function createClient(o) {
     if (holding) {
       hold += dt
       k = Math.min(1, hold / a.time)
-      if (a.kind === 'food' && !a.hands) {
-        const need = Math.min(a.it ? R.antsFor(a.it.kg, R.strength(S.me)) : 1, freeAnts())
+      if (a.kind === 'food' && !a.wait) {
+        // One place in the ring is the player's, unless a team does it alone.
+        const need = Math.min(a.lifters, freeAnts()) + (a.how === 'team' ? 1 : 0)
         v.colony.rush = { x: a.it.x, z: a.it.z, radius: a.it.size, ants: need }
         a.it.shake = a.heavy ? 0.45 + 0.3 * Math.sin(t * 13) : 0.2 + k
         if (t - strainAt > 0.24) {
@@ -758,7 +794,7 @@ export function createClient(o) {
     updateAction(dt, t)
     let steps = 0
     for (const w of views.values()) {
-      w.update(dt, t, now)
+      w.update(dt, t, now, serverNow())
       const s = w.state
       if (!w.local) w.colony.rush = w.helping && treat.info ? { x: treat.x, z: treat.z, radius: TREAT.size * 0.8, ants: w.helping } : null
       const loud = quiet(w)

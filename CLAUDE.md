@@ -16,7 +16,7 @@ Multiplayer ant colony game: find food in a giant garden, carry it home, level t
 - Budgets: phone under 100 draw calls and 150k triangles, desktop under 200 and 500k, with 6 players of 100 ants. Last measured 2026-12-29: phone 68-83 calls and 112k-146k, so there is little room left. Phones draw light nests beyond 40 m (`buildFarMound`).
 
 ## Where things are (`src/`)
-- `game/` pure rules, no Three.js: `data.js` (every number: food, costs, quests, shop, `AREAS`), `rules.js` (functions over a save), `sim.js` (one garden, authoritative; its header lists all messages).
+- `game/` pure rules, no Three.js: `data.js` (every number: food, costs, quests, shop, `AREAS`), `rules.js` (functions over a save), `sim.js` (one garden, authoritative; its header lists all messages), `route.js` (the way a team walks home). Food goes home by a team of followers alone (`hauls`, paid on arrival) or in the player's hands (`loads`); `liftPlan()` in `rules.js` decides, for client and server alike.
 - `net/`: `local.js` (sim in the page), `remote.js` (Colyseus room, reconnects), `session.js` (which one, and switching).
 - `client.js`: messages to views, what can be done here (`findAction`), instant reactions, `S.pending` = lifts not yet confirmed. `players.js`: one player as drawn, smooth remote movement on the sender's clock. `main.js`: boot order, settings, loop, dev tools.
 - `ant/`: `model.js` (three body versions), `look.js` (Bloxity look -> head geometry + one texture + portrait), `hero.js` (skinned player ant), `colony.js` (follower steering), `swarm.js` (instanced drawing), `materials.js`.

@@ -1,6 +1,6 @@
 // Plays the real rules (src/game) with three kinds of player and prints when each food, level and ant count
 // is reached. `npm run economy`. Tune game/data.js, run again.
-import { COLONY, FOODS, FOOD_IDS, MOVE, TREAT, UPGRADES, COSMETICS } from '../src/game/data.js'
+import { COLONY, FOODS, FOOD_IDS, HAUL, MOVE, TREAT, UPGRADES, COSMETICS } from '../src/game/data.js'
 import * as R from '../src/game/rules.js'
 
 const PLAYERS = {
@@ -10,6 +10,7 @@ const PLAYERS = {
   strong: { pace: 0.8, extra: 4, share: 0.65, treats: 0.95, spins: 1 },
 }
 const DIST = { leaf: 19, crumb: 18, seed: 24, acorn: 32, berry: 38, mushroom: 45, donut: 50, cheese: 55 }
+const HOP = 24 // m from one piece to the next, when a team takes the last one home
 const COSMETIC_TOTAL = Object.values(COSMETICS).reduce((n, s) => n + Object.values(s.items).reduce((m, i) => m + (i.price > 0 ? i.price : 0), 0), 0)
 
 function rng(seed) {
@@ -28,6 +29,7 @@ function play({ pace, extra, share, treats, spins }, hours) {
   const ready = {} // times at which each of this player's shares of a food type is back
   for (const f of FOOD_IDS) ready[f] = new Array(Math.max(1, Math.round(FOODS[f].count * share))).fill(0)
   let bought = 0
+  let teams = [] // on their way: { f, kg, ants, end }
   while (t < hours * 3600) {
     const now = t * 1000
     if (R.utcDay(now) !== day && t > 300) {
@@ -35,35 +37,44 @@ function play({ pace, extra, share, treats, spins }, hours) {
       R.rollDaily(p, now)
       for (let i = 0; i < 7; i++) R.claimDaily(p, i, now)
     }
-    // One trip: fill the hands with the best that is around.
+    // Teams that are home by now have paid; then the best piece around for whoever is free.
     const total = R.power(p)
     const S = R.strength(p)
-    let free = 1 + p.ants
-    const loads = []
-    let far = 0
-    for (let k = 0; k < R.maxLoads(p); k++) {
-      let best = null
+    const arrive = (l) => {
+      R.questEvent(p, { deliver: l.f, kg: l.kg, cookies: R.foodValue(l.f, l.kg) })
+      R.deliver(p, { type: l.f, kg: l.kg, value: R.foodValue(l.f, l.kg) }, t * 1000)
+      mark(`first ${l.f}`)
+    }
+    for (const h of teams.filter((x) => x.end <= t)) arrive(h)
+    teams = teams.filter((x) => x.end > t)
+    const free = 1 + p.ants - teams.reduce((n, h) => n + h.ants, 0)
+    let best = null
+    {
       for (const f of FOOD_IDS) {
         const slot = ready[f].findIndex((x) => x <= t)
         if (slot < 0) continue
         const kg = f === 'crumb' && p.stats.delivered === 0 ? 4.6 : R.rollKg(f, rand)
         const ants = R.antsFor(kg, S)
-        if (ants > free) continue
-        const score = R.foodValue(f, kg) / (DIST[f] * 2 + 30)
-        if (!best || score > best.score) best = { f, kg, ants, slot, score }
+        const plan = R.liftPlan(p, { need: ants, free, carrying: false, busy: false, teams: teams.length })
+        if (!plan.how) continue
+        const score = R.foodValue(f, kg) / (plan.how === 'team' ? HOP + 20 : DIST[f] * 2 + 30)
+        if (!best || score > best.score) best = { f, kg, ants, slot, score, how: plan.how }
       }
-      if (!best) break
-      ready[best.f][best.slot] = t + FOODS[best.f].respawn
-      free -= best.ants
-      far = Math.max(far, DIST[best.f]) + k * 6
-      loads.push(best)
     }
     const v = MOVE.run * 0.8 * R.speedBonus(p) * pace
-    t += far / v + far / (v * R.loadSpeed(loads.reduce((n, l) => n + l.kg, 0), total)) + extra + loads.length * 1.1 + Math.max(0, 14 - t / 25) // a new player looks around first
-    for (const l of loads) {
-      R.questEvent(p, { deliver: l.f, kg: l.kg, cookies: R.foodValue(l.f, l.kg) })
-      R.deliver(p, { type: l.f, kg: l.kg, value: R.foodValue(l.f, l.kg) }, t * 1000)
-      mark(`first ${l.f}`)
+    const look = Math.max(0, 14 - t / 25) // a new player looks around first
+    if (!best) t += 1
+    else {
+      ready[best.f][best.slot] = t + FOODS[best.f].respawn
+      const far = DIST[best.f]
+      if (best.how === 'team') {
+        // On to the next piece while the ants walk.
+        t += HOP / v + extra / 2 + 1.1 + look
+        teams.push({ ...best, end: t + HAUL.gather + (far * 1.1) / R.haulSpeed(p) })
+      } else {
+        t += far / v + far / (v * R.loadSpeed(best.ants, 1 + p.ants)) + extra + 1.1 + look
+        arrive(best)
+      }
     }
     R.settleQuests(p, t * 1000)
     if (t > treatAt) {
@@ -84,11 +95,17 @@ function play({ pace, extra, share, treats, spins }, hours) {
       else p.spin.spins--
       t += 5
     }
+    // Hatching needs a walk back to the nest, so it waits until a few are affordable.
+    const batch = Math.min(Math.max(1, Math.ceil(p.ants / 8)), R.antLimit(p.level) - p.ants)
+    let cost = 0
+    for (let i = 0; i < batch; i++) cost += R.antCost(p.ants + i)
+    const atNest = batch > 0 && p.cookies >= cost
+    if (atNest && best?.how === 'team') t += (2 * HOP) / v
     // Spending: ants first while they are cheap, then whichever costs least against what it brings.
     for (let guard = 0; guard < 60; guard++) {
       R.settleQuests(p, t * 1000)
       const options = []
-      if (p.ants < R.antLimit(p.level)) options.push({ cost: R.antCost(p.ants), gain: S / total, do: () => R.hatch(p) })
+      if (atNest && p.ants < R.antLimit(p.level)) options.push({ cost: R.antCost(p.ants), gain: S / total, do: () => R.hatch(p) })
       for (const [id, u] of Object.entries(UPGRADES)) {
         const l = p.up[id]
         if (l >= u.cost.length) continue

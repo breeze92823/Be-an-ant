@@ -3,13 +3,14 @@
 // (so a level-up can pop them in one by one). All in plot space around the mound's centre.
 import { Color } from 'three'
 import { at, blade, block, cyl, displace, facet, fbm3, gradient, ico, lathe, merge, mulberry32, noise, paint, seg, shade, smooth, sphere, stone, tube, withDetail } from './geo.js'
+import { moundRadius } from '../game/rules.js'
 import { giantFlower, toadstool, clover } from './plants.js'
 
 const TAU = Math.PI * 2
 const MAX = 25
 export const moundSize = (level) => {
   const t = (Math.min(level, MAX) - 1) / (MAX - 1)
-  return { r: 2.3 + 6.3 * t ** 0.62, h: 1.25 + 5.6 * t ** 0.7 }
+  return { r: moundRadius(level), h: 1.25 + 5.6 * t ** 0.7 }
 }
 
 // Height of the hill at a distance d (0..1 of the radius), without the lumps.

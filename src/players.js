@@ -107,11 +107,11 @@ export class PlayerView {
     st.grounded = !(b ?? a).air
   }
 
-  update(dt, t, now) {
+  update(dt, t, now, serverNow) {
     if (!this.local) this.interpolate(now)
     const s = this.state
     s.carrying = this.colony.loads.length > 0
-    this.colony.update(dt, t, s)
+    this.colony.update(dt, t, s, serverNow)
     this.hero.update(dt, t, s)
     const h = this.owner.hero
     h.x = s.x

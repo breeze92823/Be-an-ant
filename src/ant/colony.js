@@ -1,6 +1,10 @@
 // One player's colony, for drawing: where the followers walk (on the player's own trail, in rows), where
 // each carried load floats, who stands under it, and ants rushing to something being lifted. Cheap steering,
-// no physics; positions live in typed arrays that swarm.js copies into instance buffers.
+// no physics. Teams (hauls) carry food home on their own way, apart from the player's line. Positions live in
+// typed arrays that swarm.js copies into instance buffers.
+import { HAUL } from '../game/data.js'
+import { alongRoute } from '../game/route.js'
+
 const STEP = 0.35 // m between trail points
 const TRAIL = 400
 export const MAX_ANTS = 100
@@ -29,6 +33,8 @@ export class Colony {
       this.phase[i] = this.seed[i] * TAU
     }
     this.count = 0 // ants drawn
+    this.line = [] // ants with the player, front first: loads take the first ones, returning teams join the end
+    this.hauls = [] // teams on their way home: { id, radius, ants, crew, points, length, at, speed, x, y, z, yaw, tilt, t }
     this.total = 0 // ants owned
     this.trail = new Float32Array(TRAIL * 3)
     this.head = 0
@@ -49,7 +55,9 @@ export class Colony {
       this.trail[k * 3 + 1] = h.y
       this.trail[k * 3 + 2] = h.z + dz * d
     }
+    const away = new Set(this.hauls.flatMap((l) => l.crew))
     for (let i = 0; i < MAX_ANTS; i++) {
+      if (away.has(i)) continue
       const a = this.seed[i] * TAU
       const r = 1.5 + ((i * 31) % 17) * 0.2
       this.x[i] = h.x + dx * 3 + Math.cos(a) * r
@@ -63,7 +71,13 @@ export class Colony {
 
   setCount(total, cap) {
     this.total = total
-    this.count = Math.min(total, cap, MAX_ANTS)
+    const before = this.count
+    const n = (this.count = Math.min(total, cap, MAX_ANTS))
+    if (n < before) {
+      this.line = this.line.filter((i) => i < n)
+      for (const l of this.hauls) l.crew = l.crew.filter((i) => i < n)
+    }
+    for (let i = before; i < n; i++) this.line.push(i)
   }
   // A newborn jumps out of the nest at (x, z).
   hatchFrom(x, z) {
@@ -79,7 +93,41 @@ export class Colony {
   }
   removeLoad(id) {
     const i = this.loads.findIndex((l) => l.id === id)
-    return i < 0 ? null : this.loads.splice(i, 1)[0]
+    if (i >= 0) return this.loads.splice(i, 1)[0]
+    const k = this.hauls.findIndex((l) => l.id === id)
+    if (k < 0) return null
+    const l = this.hauls.splice(k, 1)[0]
+    this.line.push(...l.crew)
+    return l
+  }
+  // A team takes a piece home. way = { points, length, at, speed } (at = server ms when it was lifted).
+  // `from` = where it lay; `now` = server ms, to find a team that is already under way.
+  addHaul(load, way, from, now) {
+    // The first ants that carry nothing: those already round the food.
+    const busy = this.loads.reduce((n, l, k) => n + Math.max(0, l.ants - (k === 0 ? 1 : 0)), 0)
+    const crew = this.line.splice(Math.min(busy, this.line.length), load.ants)
+    const l = { ...load, ...way, crew, x: from.x, y: 0, z: from.z, yaw: from.r ?? 0, tilt: 0, t: 0, tx: 0, tz: 1 }
+    this.hauls.push(l)
+    if (now - way.at > 2000) {
+      l.t = 9
+      this.place(l, now)
+      crew.forEach((i, j) => {
+        this.x[i] = l.x + Math.cos(j * 2.4) * l.radius * 0.6
+        this.z[i] = l.z + Math.sin(j * 2.4) * l.radius * 0.6
+        this.hop[i] = 1
+      })
+    }
+    return l
+  }
+  hauling(id) {
+    return this.hauls.find((l) => l.id === id)
+  }
+  place(l, now) {
+    alongRoute(l.points, Math.max(0, (now - l.at) / 1000 - HAUL.gather) * l.speed, l)
+  }
+  *carried() {
+    yield* this.loads
+    yield* this.hauls
   }
   get biggest() {
     return this.loads.reduce((r, l) => Math.max(r, l.radius), 0)
@@ -108,8 +156,8 @@ export class Colony {
     return P
   }
 
-  // h = the hero { x, y, z, yaw, speed }
-  update(dt, t, h) {
+  // h = the hero { x, y, z, yaw, speed }, now = server ms
+  update(dt, t, h, now) {
     if (!this.ready) this.reset(h)
     const T = this.trail
     let a = this.head * 3
@@ -175,14 +223,34 @@ export class Colony {
       next += mine
     })
 
+    // --- Teams ---
+    this.hauls.forEach((l, k) => {
+      l.t += dt
+      const x = l.x
+      const z = l.z
+      this.place(l, now)
+      const moving = Math.hypot(l.x - x, l.z - z) > 1e-4 ? 1 : 0
+      const u = clamp(l.t / 0.5, 0, 1)
+      l.y = ANT_TOP * (1 - (1 - u) ** 3) + Math.sin(u * Math.PI) * (1 + l.radius * 0.4) + Math.abs(Math.sin(t * 9.5 + k)) * 0.09 * moving
+      l.tilt = Math.sin(t * 9.5 + k) * (0.05 + 0.03 / (0.5 + l.radius)) * moving
+      const yaw = Math.atan2(l.tx, l.tz)
+      l.yaw += Math.atan2(Math.sin(yaw - l.yaw), Math.cos(yaw - l.yaw)) * (1 - Math.exp(-7 * dt))
+      l.crew.forEach((i, j) => {
+        const r = l.crew.length === 1 ? 0 : Math.sqrt((j + 0.5) / l.crew.length) * l.radius * 0.86
+        const a = j * 2.39996
+        this.step(i, dt, l.x + Math.cos(a) * r, 0, l.z + Math.sin(a) * r, l.yaw, l.speed * 1.45 + 8)
+      })
+    })
+
     // --- Followers -----------------------------------------------------------------------------
-    const n = this.count
+    const n = this.line.length
     const free = Math.max(0, n - next)
     const cols = clamp(Math.round(Math.sqrt(free) * 0.9), 1, 8)
     const top = Math.max(7, h.speed * 1.45 + 5)
-    const follow = 1 - Math.exp(-9 * dt)
     let load = 0
+    // i = place in the line, ant = which one stands there.
     for (let i = 0; i < n; i++) {
+      const ant = this.line[i]
       let tx
       let ty
       let tz
@@ -225,43 +293,51 @@ export class Colony {
         const p = this.sample(back + 0.5 + row * 1.12 + (j % 2) * 0.22)
         const side = (j % cols) - (inRow - 1) / 2
         const mill = Math.min(1, this.still * 0.5)
-        const wob = Math.sin(t * (0.5 + this.seed[i]) + this.seed[i] * 40) * mill * 0.55
-        const w2 = Math.cos(t * (0.4 + this.seed[i] * 0.8) + this.seed[i] * 70) * mill * 0.55
-        tx = p.x + p.tz * (side * 0.98 + (this.seed[i] - 0.5) * 0.3) + wob
-        tz = p.z - p.tx * (side * 0.98 + (this.seed[i] - 0.5) * 0.3) + w2
+        const wob = Math.sin(t * (0.5 + this.seed[ant]) + this.seed[ant] * 40) * mill * 0.55
+        const w2 = Math.cos(t * (0.4 + this.seed[ant] * 0.8) + this.seed[ant] * 70) * mill * 0.55
+        tx = p.x + p.tz * (side * 0.98 + (this.seed[ant] - 0.5) * 0.3) + wob
+        tz = p.z - p.tx * (side * 0.98 + (this.seed[ant] - 0.5) * 0.3) + w2
         ty = p.y
       }
-      let vx = (tx - this.x[i]) * follow
-      let vz = (tz - this.z[i]) * follow
-      const step = Math.hypot(vx, vz)
-      const most = top * (this.rush ? 1.5 : 1) * dt
-      if (step > most) {
-        vx *= most / step
-        vz *= most / step
-      }
-      if (this.hop[i] < 1) {
-        // Out of the nest in one big jump, then it runs to the line.
-        this.hop[i] = Math.min(1, this.hop[i] + dt / 0.65)
-        const u = this.hop[i]
-        this.x[i] = this.hopX[i] + (tx - this.hopX[i]) * Math.min(0.5, u * 0.5)
-        this.z[i] = this.hopZ[i] + (tz - this.hopZ[i]) * Math.min(0.5, u * 0.5)
-        this.y[i] = 0.8 * (1 - u) + Math.sin(u * Math.PI) * 3
-        this.yaw[i] += dt * 9 * (1 - u)
-        continue
-      }
-      this.x[i] += vx
-      this.z[i] += vz
-      this.y[i] += (ty - this.y[i]) * (1 - Math.exp(-14 * dt))
-      const speed = Math.min(step, most) / Math.max(dt, 1e-3)
-      const walking = speed > 0.35
-      const want = walking && (!face || speed > 3) ? Math.atan2(vx, vz) : face
-      if (want !== null) {
-        const d = Math.atan2(Math.sin(want - this.yaw[i]), Math.cos(want - this.yaw[i]))
-        this.yaw[i] += d * (1 - Math.exp(-11 * dt))
-      }
-      this.phase[i] = (this.phase[i] + Math.min(44, speed * 5) * dt) % (TAU * 64)
-      this.amp[i] += ((walking ? 1 : 0) - this.amp[i]) * (1 - Math.exp(-10 * dt))
+      // Back from the nest: hurry until the line is near.
+      const late = Math.abs(tx - this.x[ant]) + Math.abs(tz - this.z[ant]) > 14 ? Math.max(16, top * 1.35) : 0
+      this.step(ant, dt, tx, ty, tz, face, Math.max(late, top * (this.rush ? 1.5 : 1)))
     }
     this.length = back + Math.ceil(free / cols) * 1.12
+  }
+
+  // One ant runs towards (tx, ty, tz) at `top` m/s at most and looks along `face` (null = where it goes).
+  step(i, dt, tx, ty, tz, face, top) {
+    const follow = 1 - Math.exp(-9 * dt)
+    let vx = (tx - this.x[i]) * follow
+    let vz = (tz - this.z[i]) * follow
+    const step = Math.hypot(vx, vz)
+    const most = top * dt
+    if (step > most) {
+      vx *= most / step
+      vz *= most / step
+    }
+    if (this.hop[i] < 1) {
+      // Out of the nest in one big jump, then it runs to the line.
+      this.hop[i] = Math.min(1, this.hop[i] + dt / 0.65)
+      const u = this.hop[i]
+      this.x[i] = this.hopX[i] + (tx - this.hopX[i]) * Math.min(0.5, u * 0.5)
+      this.z[i] = this.hopZ[i] + (tz - this.hopZ[i]) * Math.min(0.5, u * 0.5)
+      this.y[i] = 0.8 * (1 - u) + Math.sin(u * Math.PI) * 3
+      this.yaw[i] += dt * 9 * (1 - u)
+      return
+    }
+    this.x[i] += vx
+    this.z[i] += vz
+    this.y[i] += (ty - this.y[i]) * (1 - Math.exp(-14 * dt))
+    const speed = Math.min(step, most) / Math.max(dt, 1e-3)
+    const walking = speed > 0.35
+    const want = walking && (!face || speed > 3) ? Math.atan2(vx, vz) : face
+    if (want !== null) {
+      const d = Math.atan2(Math.sin(want - this.yaw[i]), Math.cos(want - this.yaw[i]))
+      this.yaw[i] += d * (1 - Math.exp(-11 * dt))
+    }
+    this.phase[i] = (this.phase[i] + Math.min(44, speed * 5) * dt) % (TAU * 64)
+    this.amp[i] += ((walking ? 1 : 0) - this.amp[i]) * (1 - Math.exp(-10 * dt))
   }
 }

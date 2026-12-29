@@ -33,15 +33,13 @@ export function addBots(sim, n, ants) {
       }
       const home = sim.homeSpot(p.plot)
       let goal = home
-      const full = p.loads.length >= R.maxLoads(p.profile)
-      if (!full) {
+      if (!p.loads.length) {
         let f = sim.foods.get(b.food)
         if (!f || f.by) {
-          const can = sim.freeAnts(p) * R.strength(p.profile)
-          const list = [...sim.foods.values()].filter((x) => !x.by && x.kg <= can).sort((a, c) => c.kg / (20 + Math.hypot(c.x - p.x, c.z - p.z)) - a.kg / (20 + Math.hypot(a.x - p.x, a.z - p.z)))
+          const ask = { free: sim.freeAnts(p), carrying: false, busy: !!sim.treat?.team.has(b.id), teams: p.hauls.length }
+          const list = [...sim.foods.values()].filter((x) => !x.by && R.liftPlan(p.profile, { ...ask, need: R.antsFor(x.kg, R.strength(p.profile)) }).how).sort((a, c) => c.kg / (20 + Math.hypot(c.x - p.x, c.z - p.z)) - a.kg / (20 + Math.hypot(a.x - p.x, a.z - p.z)))
           f = list[0]
           b.food = f?.id
-          if (!f && p.loads.length) b.go = true
         }
         if (f) goal = f
       }
