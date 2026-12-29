@@ -168,11 +168,16 @@ export function decorations(level, seed, only) {
   const make = ADD[only]
   return make ? make(level, mulberry32(seed * 31 + only)).filter(Boolean) : []
 }
-export const buildMound = (level, seed, without = 0) => withDetail(seg(100) / 100 * (seg(100) < 100 ? 0.5 : 1), () => makeMound(level, seed, without))
-function makeMound(level, seed, without) {
+const phone = () => seg(100) < 100
+export const buildMound = (level, seed, without = 0) => withDetail(phone() ? 0.23 : 1, () => makeMound(level, seed, without))
+// Across the garden, on phones: the hill and only what shapes its outline.
+const OUTLINE = new Set([5, 10, 12, 15, 18, 19, 20, 22, 25])
+export const buildFarMound = (level, seed) => withDetail(0.16, () => makeMound(level, seed, 0, OUTLINE))
+function makeMound(level, seed, without, only = null) {
   const { r } = moundSize(level)
-  const list = [hill(level, seed), at(mouth(Math.min(1.7, 0.3 + r * 0.16)), 0, 0.05, r * (0.93 + 0.09 * Math.min(1, level / 18)), [-0.18, 0, 0])]
-  for (let l = 2; l <= level; l++) if (l !== without) list.push(...decorations(level, seed, l))
+  // The hill itself stays round, however light the rest.
+  const list = [withDetail(phone() ? (only ? 0.42 : 0.62) : 1, () => hill(level, seed)), at(mouth(Math.min(1.7, 0.3 + r * 0.16)), 0, 0.05, r * (0.93 + 0.09 * Math.min(1, level / 18)), [-0.18, 0, 0])]
+  for (let l = 2; l <= level; l++) if (l !== without && (!only || only.has(l))) list.push(...decorations(level, seed, l))
   const g = merge(list)
   shade(g, (x, y) => 0.86 + 0.14 * Math.min(1, Math.max(0, y)))
   return g
@@ -193,7 +198,7 @@ export function buildNest() {
     if (Math.hypot(x, z) < 1.9) out.multiplyScalar(0.7)
   })
   list.push(bowl)
-  for (let i = 0; i < 44; i++) {
+  for (let i = 0; i < seg(44, 14); i++) {
     const a = rand() * TAU
     const d = 2.35 + rand() * 0.75
     const len = 1.5 + rand() * 1.3

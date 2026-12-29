@@ -6,7 +6,7 @@ import { COSMETICS } from '../game/data.js'
 import { fromPlot, xpNeed } from '../game/rules.js'
 import { RAPIER, addFixed, removeCollider } from '../physics.js'
 import { worldify, worldMaterial } from './materials.js'
-import { PLOT_DECO, buildEgg, buildMound, buildNest, decorations, moundSize } from './mound.js'
+import { PLOT_DECO, buildEgg, buildFarMound, buildMound, buildNest, decorations, moundSize } from './mound.js'
 
 const EGGS = [[-0.55, 0.62, 0.25, 0.25, 0.1], [0.6, 0.6, 0.35, -0.2, 0.2], [0.05, 0.62, -0.6, 0.1, -0.25], [0.05, 1.25, 0.05, 0.15, 0.3]]
 const DECO_AT = { x: -8.6, z: 8.4 }
@@ -95,7 +95,9 @@ export class Plots {
     if (!info) {
       this.setDeco(p, 'none')
       p.level = 0
-      p.mesh.geometry?.dispose()
+      p.near?.dispose()
+      p.far?.dispose()
+      p.near = p.far = null
       p.portrait = null
       if (p.collider) removeCollider(p.collider)
       p.collider = null
@@ -109,9 +111,10 @@ export class Plots {
 
   build(p, level, without = 0) {
     p.level = level
-    const old = p.mesh.geometry
-    p.mesh.geometry = buildMound(level, p.seed, without)
-    old?.dispose()
+    p.near?.dispose()
+    p.far?.dispose()
+    p.near = p.mesh.geometry = buildMound(level, p.seed, without)
+    p.far = COARSE_POINTER && !without ? buildFarMound(level, p.seed) : null
     if (p.collider) removeCollider(p.collider)
     // Walkable: a low cone-ish hill the capsule can climb.
     const { r, h } = moundSize(level)
@@ -277,6 +280,7 @@ export class Plots {
         }
         // Signs shrink away when far, so the garden stays readable.
         const d = camera.position.distanceTo(p.sign.position)
+        if (p.far) p.mesh.geometry = d > (p.mesh.geometry === p.far ? 38 : 42) ? p.far : p.near // a little slack, so it does not flicker
         p.sign.visible = d < 150 && d > 9
         p.sign.material.opacity = Math.min(1, (d - 9) / 5) // not in your face
         const k = SIGN.scale * Math.min(1.25, Math.max(0.55, d / 42))

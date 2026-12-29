@@ -54,7 +54,7 @@ export class Hero {
       this.head.material.dispose()
     }
     this.head = new Mesh(parts.head, new MeshStandardMaterial({ map: parts.texture, vertexColors: true, roughness: 0.75, alphaTest: 0.35 }))
-    this.head.castShadow = true
+    this.head.castShadow = this.body.castShadow
     this.bones.neck.add(this.head)
   }
   // Squash and stretch: k > 0 squashes, < 0 stretches.

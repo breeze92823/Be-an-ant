@@ -494,7 +494,7 @@ export function createClient(o) {
     const a = inputState.frozen ? null : findAction()
     const v = mine()
     foods.target = a?.it ?? null
-    prompt.on = !!a
+    prompt.on = !!a && (!a.hands || inputState.action) // with full hands only when asked
     v.hero.lookAt = a ? { x: a.x, y: a.y, z: a.z } : lookAround()
     if (a) {
       prompt.x = a.x

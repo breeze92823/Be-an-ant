@@ -13,7 +13,7 @@ Multiplayer ant colony game: find food in a giant garden, carry it home, level t
 - The middle 60% of the screen holds no permanent HUD. Nothing goes under Bloxity's areas (`bloxity.onReservedAreas`). Never draw what Bloxity draws. Never bind P or Enter.
 - Every action works by touch at 360x640, 375x812 and 812x375. Targets are at least 44 px.
 - Every SDK call goes through `src/bloxity.js` and may not throw. Bloxity addresses come only from `environment()`.
-- Budgets: phone under 100 draw calls and 150k triangles, desktop under 200 and 500k, with 6 players of 100 ants.
+- Budgets: phone under 100 draw calls and 150k triangles, desktop under 200 and 500k, with 6 players of 100 ants. Last measured 2026-12-29: phone 68-83 calls and 112k-146k, so there is little room left. Phones draw light nests beyond 40 m (`buildFarMound`).
 
 ## Where things are (`src/`)
 - `game/` pure rules, no Three.js: `data.js` (every number: food, costs, quests, shop, `AREAS`), `rules.js` (functions over a save), `sim.js` (one garden, authoritative; its header lists all messages).

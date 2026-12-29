@@ -3,7 +3,7 @@
 import { Hero } from './ant/hero.js'
 import { Colony } from './ant/colony.js'
 import { acquireLook, releaseLook } from './ant/look.js'
-import { NET } from './config.js'
+import { COARSE_POINTER, NET } from './config.js'
 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
 
@@ -13,6 +13,7 @@ export class PlayerView {
     this.local = local
     this.swarm = swarm
     this.hero = new Hero(scene)
+    this.hero.body.castShadow = local || !COARSE_POINTER // on phones the others only have their soft shadow
     this.colony = new Colony()
     this.owner = { colony: this.colony, hero: { x: 0, y: 0, z: 0, yaw: 0 }, look: null, colors: null }
     swarm.add(this.owner)

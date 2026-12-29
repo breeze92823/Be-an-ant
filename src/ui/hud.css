@@ -153,6 +153,17 @@
 .ui-portrait .label.food .kg, .ui-low .label.food .kg { font-size: 18px; }
 .ui-portrait .boost { left: auto; right: calc(var(--safe-r) + 6px); top: calc(47% - 128px); font-size: 12px; gap: 2px; }
 
+/* Short phones: the same strip, tighter, so it ends above the clear zone. */
+@media (max-height: 700px) {
+  .ui-portrait .quest { padding: 1px 4px 3px; }
+  .ui-portrait .q-line { font-size: 11px; }
+  .ui-portrait .quest .bar { height: 12px; }
+  .ui-portrait .q-n { bottom: 4px; font-size: 10px; line-height: 10px; }
+  .ui-portrait .stats { margin-top: -5px; right: calc(var(--safe-r) + 5px); }
+  .ui-portrait .stat { font-size: 12.5px; }
+  .ui-portrait .stat .ico { width: 14px; height: 14px; }
+}
+
 @keyframes pop { 40% { transform: scale(1.35) rotate(-10deg); } }
 @keyframes hop { 25% { transform: translateY(-7px) scale(1.05); background: #dcffc9; } 60% { transform: none; background: #dcffc9; } }
 @keyframes beat { 50% { transform: scale(1.25); } }
